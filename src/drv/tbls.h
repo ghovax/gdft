@@ -1,6 +1,7 @@
 /* Monomial tables of the XC basis kernel, the 194-point Lebedev rule and atomic radii. */
 #pragma once
 #include <stdint.h>
+#include "../../include/gdft/gdft_common.h"
 
 static const int64_t XC_NMONO[] = {
     20, 35, 56, 84, 120
@@ -1272,7 +1273,7 @@ static inline double bs_rad(int z) {
         1.40,
         2.10,
     };
-    return (z > 0 && z < 55 ? ANG[z] : 1.00) * 1.8897261246;
+    return (z > 0 && z < 55 ? ANG[z] : 1.00) / GDFT_BOHR_ANG;
 }
 
 #define LEB590_N 590

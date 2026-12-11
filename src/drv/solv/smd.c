@@ -16,7 +16,6 @@
 double gdft_smd_probe_radius(double field) {
     return field > 0.0 ? field : SOLV_R;
 }
-#define TO_KCAL 627.509451
 
 /* Mantina-Valero-Cramer-Truhlar (2010) / Bondi (1964) van der Waals radii in Angstrom for Z = 1..102 */
 static const double BONDI[102] = {
@@ -940,7 +939,7 @@ int gdft_smd_cds(const gdft_job *job, const gdft_mol *m, double *energy, double 
     const int nth = job->nthreads > 1 ? job->nthreads : 1;
     const int use_par = (nth > 1);
     const int pthr = use_par ? nth : 1;
-    const double scale = 0.001 / TO_KCAL * toangs;
+    const double scale = 0.001 / GDFT_HA_KCAL * toangs;
     const size_t g_stride = ((size_t)(3 * natm) + 15u) & ~(size_t)15u;
     double *g_parts = grad ? gdft_take_zeros((size_t)pthr * g_stride * sizeof(double)) : NULL;
     if (grad && !g_parts) {
@@ -969,7 +968,7 @@ int gdft_smd_cds(const gdft_job *job, const gdft_mol *m, double *energy, double 
         }
     }
     if (energy)
-        *energy = e_kcal / TO_KCAL;
+        *energy = e_kcal / GDFT_HA_KCAL;
     if (grad) {
         for (int t = 0; t < pthr; t++) {
             const double *gloc = g_parts + (size_t)t * g_stride;
@@ -1500,7 +1499,7 @@ int gdft_smd_cds_hess(const gdft_job *job, const gdft_mol *m, double *hess) {
                             + dsts[(b * natm + i) * 3 + kb] * datar[(a * natm + i) * 3 + ka];
                     H_ang[((a * natm + b) * 3 + ka) * 3 + kb] += acc;
                 }
-    const double scale = (0.001 / TO_KCAL) * toangs * toangs;
+    const double scale = (0.001 / GDFT_HA_KCAL) * toangs * toangs;
     for (int64_t k = 0; k < (int64_t)natm * natm * 9; k++)
         hess[k] += H_ang[k] * scale;
     gdft_arena_free(hm);

@@ -37,7 +37,6 @@ static const double _CM5_DZ[54] = {
     -0.0376, -0.0281, -0.0220, -0.0381
 };
 static const double _CM5_ALPHA = 2.474; /* Angstrom^-1 */
-static const double _CM5_BOHR_TO_ANG = 0.529177210903;
 static const double _HIRSH_PROMOL_CUT = 1e-30;
 static const double _INV_4PI = 0.07957747154594767;
 
@@ -289,7 +288,7 @@ static int _pop_hirshfeld_cm5(const gdft_wfn *w, const gdft_job *job, const gdft
                                 const double dx = xyz[3 * a + 0] - xyz[3 * b + 0];
                                 const double dy = xyz[3 * a + 1] - xyz[3 * b + 1];
                                 const double dz = xyz[3 * a + 2] - xyz[3 * b + 2];
-                                const double rab_ang = sqrt(dx * dx + dy * dy + dz * dz) * _CM5_BOHR_TO_ANG;
+                                const double rab_ang = sqrt(dx * dx + dy * dy + dz * dz) * GDFT_BOHR_ANG;
                                 const double bo = exp(-_CM5_ALPHA * (rab_ang - rca - rcb));
                                 shift += _cm5_tkk(za, zb) * bo;
                             }
@@ -363,7 +362,7 @@ int gdft_pop_ext_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, 
             const double scale = (job->prop_flags & GDFT_PROP_MK) ? _POP_MK_SCALE : 1.0;
             const double *xyz = m->xyz_f;
             for (int a = 0; a < natm; a++) {
-                const double ra = (m->z[a] >= 1 && m->z[a] <= 18 ? _VDW_R[m->z[a] - 1] : 1.8) * 1.8897259886 * scale;
+                const double ra = (m->z[a] >= 1 && m->z[a] <= 18 ? _VDW_R[m->z[a] - 1] : 1.8) / GDFT_BOHR_ANG * scale;
                 for (int d = 0; d < 14; d++) {
                     const double gx = xyz[3 * a] + ra * DIRS[d][0];
                     const double gy = xyz[3 * a + 1] + ra * DIRS[d][1];

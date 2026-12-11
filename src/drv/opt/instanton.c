@@ -1,6 +1,7 @@
 /* Ring-Polymer Instanton (RP-Instanton) Quantum Tunneling Rates & Splittings
  * (Richardson, JCP 144, 114106, 2016; Int. Rev. Phys. Chem. 37, 171, 2018). */
 #include "../../../include/gdft/gdft_spec_nqd.h"
+#include "../../../include/gdft/gdft_common.h"
 #include "gdft_arena.h"
 #include "gdft_linalg.h"
 #include <math.h>
@@ -11,9 +12,6 @@
 #endif
 
 static const double _INST_PI = 3.14159265358979323846;
-static const double _INST_KB_HA = 3.1668115634556e-6; /* Boltzmann constant in Ha/K */
-static const double _INST_AU_S = 2.4188843265857e-17; /* 1 atomic unit of time in seconds */
-static const double _INST_HA_CM = 219474.63136320;
 
 void gdft_inst_res_free(gdft_inst_res *res) {
     if (!res)
@@ -35,7 +33,7 @@ int gdft_instanton_run(const gdft_inst_cfg *cfg, gdft_inst_pes_fn pes_fn, void *
     const int nth = cfg->nthreads > 0 ? cfg->nthreads : 1;
     (void)nth;
     const double tol = cfg->tol > 0.0 ? cfg->tol : 1e-8;
-    const double beta = 1.0 / (_INST_KB_HA * cfg->temp_k);
+    const double beta = 1.0 / (GDFT_KB_HA * cfg->temp_k);
     const double beta_p = beta / (double)P;
     const double k_spr = 1.0 / (beta_p * beta_p);
 
@@ -63,7 +61,7 @@ int gdft_instanton_run(const gdft_inst_cfg *cfg, gdft_inst_pes_fn pes_fn, void *
             h_mw[i * d + j] = h_ts[i * d + j] * inv_sm[i] * inv_sm[j];
     gdft_eigh_cols(NULL, d, h_mw, ev_ts, vec_ts);
     const double w_ts = ev_ts[0] < 0.0 ? sqrt(-ev_ts[0]) : 1e-4;
-    const double t_cross = w_ts / (2.0 * _INST_PI * _INST_KB_HA);
+    const double t_cross = w_ts / (2.0 * _INST_PI * GDFT_KB_HA);
 
     /* Classical harmonic TST rate at temperature T. */
     const double dv_ts = v_ts - cfg->v_react;
@@ -281,11 +279,11 @@ int gdft_instanton_run(const gdft_inst_cfg *cfg, gdft_inst_pes_fn pes_fn, void *
         out->action_s = action_s;
         out->b_norm = b_norm;
         out->k_inst_au = k_inst_au;
-        out->k_inst_s = k_inst_au / _INST_AU_S;
-        out->k_cl_s = k_cl_au / _INST_AU_S;
+        out->k_inst_s = k_inst_au / (GDFT_AU_FS * 1e-15);
+        out->k_cl_s = k_cl_au / (GDFT_AU_FS * 1e-15);
         out->kappa_tun = k_cl_au > 1e-300 ? (k_inst_au / k_cl_au) : 0.0;
         /* Semiclassical double-well tunneling splitting estimate Delta_0 = (2/beta) * sqrt(S_E / (2*pi)) * exp(-S_E/2). */
-        out->split_cm = (action_s > 0.0) ? (2.0 / beta) * sqrt(action_s / (2.0 * _INST_PI)) * exp(-0.5 * action_s) * _INST_HA_CM : 0.0;
+        out->split_cm = (action_s > 0.0) ? (2.0 / beta) * sqrt(action_s / (2.0 * _INST_PI)) * exp(-0.5 * action_s) * GDFT_HA_CM : 0.0;
         out->beads = calloc((size_t)N, sizeof(double));
         if (out->beads) {
             for (int k = 0; k < P; k++)

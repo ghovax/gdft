@@ -1,5 +1,6 @@
 /* Redundant internal and TRIC (Translation-Rotation-Internal) coordinates. */
 #include "ic.h"
+#include "../../../include/gdft/gdft_common.h"
 #include "../../../include/gdft/gdft_arena.h"
 #include "../../../include/gdft/gdft_geom.h"
 #include <math.h>
@@ -24,7 +25,7 @@ static double cov_rad(int z) {
         1.19, 1.20, 1.20, 1.16, 2.20, 1.95, 1.90, 1.75, 1.64, 1.54, 1.47,
         1.46, 1.42, 1.39, 1.45, 1.44, 1.42, 1.39, 1.39, 1.38, 1.39, 1.40,
     };
-    return 1.8897261246257702 * (z > 0 && z < 55 ? ang[z] : 1.4);
+    return (z > 0 && z < 55 ? ang[z] : 1.4) / GDFT_BOHR_ANG;
 }
 
 static void sub3(const double *a, const double *b, double *o) {

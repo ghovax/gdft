@@ -1,6 +1,7 @@
 /* 4-component Dirac-Coulomb-Breit (DCB) Hartree-Fock with restricted kinetic balance
  * and 2-component spinor X2C decoupling / picture-change-error-free operator transformation. */
 #include "gdft/gdft_x2c.h"
+#include "gdft/gdft_common.h"
 #include "gdft/gdft_arena.h"
 #include "gdft/gdft_fit.h"
 #include "gdft/gdft_blas.h"
@@ -24,7 +25,6 @@
 #include <omp.h>
 #endif
 
-static const double _DCB_LIGHT_SPEED = 137.03599967994;
 static const double _DCB_SCHWARZ_TOL = 1e-12;
 static const double _DCB_QTABLE_TOL = 1e-12;
 static const double _DCB_CD_TOL = 1e-8;
@@ -1725,7 +1725,7 @@ int gdft_dcb_scf(const void *blas_v, const gdft_dcb_cint *ci, const int *atm, co
     cfg = &cfg_gc;
     const int maxit = cfg->max_iter > 0 ? cfg->max_iter : _DCB_DEFAULT_MAXIT;
     const int nth = cfg->nthreads > 0 ? cfg->nthreads : 1;
-    const double c = cfg->light_speed > 0.0 ? cfg->light_speed : _DCB_LIGHT_SPEED;
+    const double c = cfg->light_speed > 0.0 ? cfg->light_speed : GDFT_SPEED_LIGHT_AU;
     const double tol = cfg->conv_tol > 0.0 ? cfg->conv_tol : 1e-9;
     const double ltol = cfg->lin_dep_tol > 0.0 ? cfg->lin_dep_tol : 1e-10;
     const double c1_sq = 0.25 / (c * c), c1_q4 = c1_sq * c1_sq;
@@ -1926,7 +1926,7 @@ int gdft_x2c_spinor_decouple(const void *blas_v, int64_t n2c,
     if (!blas_v || !s_r || !s_i || !t_r || !t_i || !v_r || !v_i || !w_r || !w_i || n2c <= 0)
         return -1;
     const gdft_blas *bl = (const gdft_blas *)blas_v;
-    const double c = light_speed > 0.0 ? light_speed : _DCB_LIGHT_SPEED;
+    const double c = light_speed > 0.0 ? light_speed : GDFT_SPEED_LIGHT_AU;
     const double ltol = tol > 0.0 ? tol : 1e-12;
     const double inv2c2 = 0.5 / (c * c), inv4c2 = 0.25 / (c * c);
     const int64_t n4c = 2 * n2c, n22 = n2c * n2c, n42 = n4c * n4c;

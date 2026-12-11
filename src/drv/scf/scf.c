@@ -227,9 +227,9 @@ static int rel_ham_uncontr(const gdft_mol *m, const gdft_cint *ci, const gdft_bl
     gdft_int_mat(ci->nuc, 0, wn, V_u, uoffs, rng, rng, 1, 1, nu, nu, m->atm, m->natm, ubas, n_u, uenv, nthreads);
     gdft_int_mat(ci->pnucp, 0, wp, W_u, uoffs, rng, rng, 1, 1, nu, nu, m->atm, m->natm, ubas, n_u, uenv, nthreads);
     if (rel == 2)
-        gdft_dkh2_ham(bl, S_u, T_u, V_u, W_u, nu, 137.035999084, 1e-8, H_u, nthreads);
+        gdft_dkh2_ham(bl, S_u, T_u, V_u, W_u, nu, GDFT_SPEED_LIGHT_AU, 1e-8, H_u, nthreads);
     else
-        gdft_x2c_ham(bl, S_u, T_u, V_u, W_u, nu, 137.035999084, 1e-8, H_u, nthreads);
+        gdft_x2c_ham(bl, S_u, T_u, V_u, W_u, nu, GDFT_SPEED_LIGHT_AU, 1e-8, H_u, nthreads);
     {
         bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nu, n, nu, 1.0, H_u, nu, C_u, n, 0.0, tmp, n);
         bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, n, n, nu, 1.0, C_u, n, tmp, n, 0.0, H_c, n);

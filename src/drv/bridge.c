@@ -82,12 +82,12 @@ int gdft_bridge_unit_factors(int unit_sys, double *e_scale, double *l_scale, dou
         break;
     case GDFT_BRIDGE_UNIT_LAMMPS:
     case GDFT_BRIDGE_UNIT_PHONO3PY:
-        es = GDFT_HARTREE_J / 1.602176634e-19;
-        ls = GDFT_BOHR_M * 1e10;
+        es = GDFT_HA_EV;
+        ls = GDFT_BOHR_ANG;
         break;
     case GDFT_BRIDGE_UNIT_OPENMM:
     case GDFT_BRIDGE_UNIT_PLUMED:
-        es = GDFT_HARTREE_J * GDFT_AVOGADRO * 1e-3;
+        es = GDFT_HA_KJ;
         ls = GDFT_BOHR_M * 1e9;
         break;
     default:

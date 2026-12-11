@@ -10,8 +10,6 @@
 #include <omp.h>
 #endif
 
-#define MT_AMU_ME 1822.888486209
-#define MT_AU_TO_CM 219474.63136320
 #define MT_MAX_SUB 64
 
 static double mt_dot(const double *a, const double *b, int n) {
@@ -277,7 +275,7 @@ int gdft_mode_track_run(const gdft_job *job, const double *mass_amu, const doubl
 
     for (int a = 0; a < natm; a++) {
         const double ma = mass_amu ? mass_amu[a] : gdft_pg_mass(job->z[a]);
-        sqrt_m[a] = sqrt((ma > 0.0 ? ma : 1.0) * MT_AMU_ME);
+        sqrt_m[a] = sqrt((ma > 0.0 ? ma : 1.0) * GDFT_AMU_ME);
     }
     const int nr = mt_mw_rigid_basis(natm, job->xyz, sqrt_m, rigid);
 
@@ -404,7 +402,7 @@ int gdft_mode_track_run(const gdft_job *job, const double *mass_amu, const doubl
         out->n_hv = n_hv;
         out->eval_au = best_eval;
         const double sgn = best_eval < 0.0 ? -1.0 : 1.0;
-        out->freq_cm = sgn * sqrt(fabs(best_eval)) * MT_AU_TO_CM;
+        out->freq_cm = sgn * sqrt(fabs(best_eval)) * GDFT_HA_CM;
         out->res_norm = best_res;
     }
     free(an_ctx.hess);
@@ -435,7 +433,7 @@ int gdft_hutchpp_zpe(const gdft_job *job, const double *mass_amu, const gdft_hut
     }
     for (int a = 0; a < natm; a++) {
         const double ma = mass_amu ? mass_amu[a] : gdft_pg_mass(job->z[a]);
-        sqrt_m[a] = sqrt((ma > 0.0 ? ma : 1.0) * MT_AMU_ME);
+        sqrt_m[a] = sqrt((ma > 0.0 ? ma : 1.0) * GDFT_AMU_ME);
     }
     const int nr = mt_mw_rigid_basis(natm, job->xyz, sqrt_m, rigid);
     const int n_int = dof - nr;

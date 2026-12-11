@@ -24,7 +24,6 @@ static const double _MLIP_SQRT3 = 1.73205080756887729352744634150587237;
 static const double _MLIP_SQRT3_8 = 0.61237243569579452454932101867647285;
 static const double _MLIP_SQRT15 = 3.87298334620741688517926539978239961;
 static const double _MLIP_SQRT5_8 = 0.79056941504209483299972338610817624;
-static const double _MLIP_KB_HA = GDFT_BOLTZMANN_JK / GDFT_HARTREE_J;
 
 void gdft_mlip_cfg_init(gdft_mlip_cfg *cfg) {
     if (!cfg)
@@ -1129,7 +1128,7 @@ int gdft_mlip_md_step(const gdft_mlip_cfg *cfg, int natm, const double *masses_a
             uint64_t local_rng = rng_state ? *rng_state : (c.rng_seed ? c.rng_seed : 1ULL);
             const double c1 = exp(-c.friction_au * dt);
             const double c2 = sqrt(1.0 - c1 * c1);
-            const double kt = _MLIP_KB_HA * c.temp_k;
+            const double kt = GDFT_KB_HA * c.temp_k;
             for (int i = 0; i < natm; i++) {
                 const double sig = c2 * sqrt(kt / masses_au[i]);
                 for (int a = 0; a < 3; a++) {

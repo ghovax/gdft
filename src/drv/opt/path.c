@@ -493,7 +493,7 @@ static double geo_cov_rad(int z) {
         0.58, 1.66, 1.41, 1.21, 1.11, 1.07, 1.05, 1.02, 1.06
     };
     const double ang = (z >= 1 && z <= 18) ? r[z] : 1.10;
-    return ang / 0.529177210903; /* bohr */
+    return ang / GDFT_BOHR_ANG; /* bohr */
 }
 
 static void geo_eval_morse(int natm, const double *r0_pair, const double *xyz, double *q_out) {

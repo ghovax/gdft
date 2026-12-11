@@ -11,8 +11,6 @@
 #include <string.h>
 
 static const double _CRS_R_KCAL = 1.987204259e-3; /* kcal / (mol * K) */
-static const double _CRS_KCAL_HA = 627.5094740631;
-static const double _CRS_BOHR_ANG = 0.529177210903;
 static const double _CRS_PI = 3.14159265358979323846;
 
 /* COSMO-RS universal parameters (Klamt 1998, converted to kcal/mol and A^2) */
@@ -66,6 +64,7 @@ static int crs_solve_mu(int nbins, const double *sig_grid, const double *p_solv,
     double *mu_new = gdft_take((size_t)nbins * sizeof(double));
     double *e_mat = gdft_take((size_t)(nbins * nbins) * sizeof(double));
     const int nt = nthr > 0 ? nthr : 1;
+    (void)nt;
 #ifdef _OPENMP
 #pragma omp parallel for schedule(static) num_threads(nt)
 #endif
@@ -132,7 +131,7 @@ int gdft_cosmo_rs_run(int natm, const int *z, const double *xyz, const double *c
     double area_tot = 0.0;
     double *rad_a = gdft_take((size_t)natm * sizeof(double));
     for (int a = 0; a < natm; a++) {
-        rad_a[a] = gdft_smd_radius(z[a], 1.0) * _CRS_BOHR_ANG; /* in Angstrom */
+        rad_a[a] = gdft_smd_radius(z[a], 1.0) * GDFT_BOHR_ANG; /* in Angstrom */
         if (rad_a[a] < 1.1) rad_a[a] = 1.2;
     }
 
@@ -141,9 +140,9 @@ int gdft_cosmo_rs_run(int natm, const int *z, const double *xyz, const double *c
     for (int a = 0; a < natm; a++) {
         const double ra = rad_a[a];
         const double da = 4.0 * _CRS_PI * ra * ra / (double)n_ang;
-        const double ax = xyz[3 * a + 0] * _CRS_BOHR_ANG;
-        const double ay = xyz[3 * a + 1] * _CRS_BOHR_ANG;
-        const double az = xyz[3 * a + 2] * _CRS_BOHR_ANG;
+        const double ax = xyz[3 * a + 0] * GDFT_BOHR_ANG;
+        const double ay = xyz[3 * a + 1] * GDFT_BOHR_ANG;
+        const double az = xyz[3 * a + 2] * GDFT_BOHR_ANG;
         for (int k = 0; k < n_ang; k++) {
             const double y = 1.0 - 2.0 * ((double)k + 0.5) / (double)n_ang;
             const double rr = sqrt(1.0 - y * y > 0.0 ? 1.0 - y * y : 0.0);
@@ -155,9 +154,9 @@ int gdft_cosmo_rs_run(int natm, const int *z, const double *xyz, const double *c
             int buried = 0;
             for (int b = 0; b < natm; b++) {
                 if (b == a) continue;
-                const double dx = px - xyz[3 * b + 0] * _CRS_BOHR_ANG;
-                const double dy = py - xyz[3 * b + 1] * _CRS_BOHR_ANG;
-                const double dz = pz - xyz[3 * b + 2] * _CRS_BOHR_ANG;
+                const double dx = px - xyz[3 * b + 0] * GDFT_BOHR_ANG;
+                const double dy = py - xyz[3 * b + 1] * GDFT_BOHR_ANG;
+                const double dz = pz - xyz[3 * b + 2] * GDFT_BOHR_ANG;
                 if (dx * dx + dy * dy + dz * dz < rad_a[b] * rad_a[b]) { buried = 1; break; }
             }
             if (buried) continue;
@@ -166,16 +165,16 @@ int gdft_cosmo_rs_run(int natm, const int *z, const double *xyz, const double *c
             double en = 0.0, phi = 0.0;
             for (int b = 0; b < natm; b++) {
                 const double qb = charges ? charges[b] : 0.0;
-                const double dx = px - xyz[3 * b + 0] * _CRS_BOHR_ANG;
-                const double dy = py - xyz[3 * b + 1] * _CRS_BOHR_ANG;
-                const double dz = pz - xyz[3 * b + 2] * _CRS_BOHR_ANG;
+                const double dx = px - xyz[3 * b + 0] * GDFT_BOHR_ANG;
+                const double dy = py - xyz[3 * b + 1] * GDFT_BOHR_ANG;
+                const double dz = pz - xyz[3 * b + 2] * GDFT_BOHR_ANG;
                 const double r2 = dx * dx + dy * dy + dz * dz;
                 const double r = sqrt(r2 > 1e-8 ? r2 : 1e-8);
                 en += qb * (dx * nx + dy * ny + dz * nz) / (r * r2);
                 phi += qb / r;
             }
             const double sig = -en / (4.0 * _CRS_PI);
-            e_cosmo_el += 0.5 * (sig * da) * phi * (_CRS_BOHR_ANG * _CRS_KCAL_HA);
+            e_cosmo_el += 0.5 * (sig * da) * phi * (GDFT_BOHR_ANG * GDFT_HA_KCAL);
             area_tot += da;
             /* Gaussian-smoothed binning onto sigma_grid */
             const double w_smear = 0.0020;
@@ -216,7 +215,7 @@ int gdft_cosmo_rs_run(int natm, const int *z, const double *xyz, const double *c
 
     out->area_ang2 = area_tot;
     out->dg_solv_kcal = dg_s;
-    out->dg_solv_ha = dg_s / _CRS_KCAL_HA;
+    out->dg_solv_ha = dg_s / GDFT_HA_KCAL;
     out->log_p = (dg_w - dg_o) / rt_ln10;
     out->pka_shift = -dg_w / rt_ln10;
     if (out->sigma_profile_n > 0 && out->sigma_profile) {

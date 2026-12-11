@@ -18,7 +18,6 @@ static const double _GIPAW_PI = 3.14159265358979323846;
 static const double _GIPAW_TWO_PI = 6.28318530717958647692;
 static const double _GIPAW_FOUR_PI = 12.56637061435917295385;
 static const double _GIPAW_TWO_OVER_SQRT_PI = 1.12837916709551257390;
-static const double _GIPAW_ALPHA_FS = 7.2973525693e-3;
 static const double _GIPAW_PPM = 1.0e6;
 
 void gdft_gipaw_cfg_init(gdft_gipaw_cfg *cfg) {
@@ -430,7 +429,7 @@ int gdft_gipaw_nmr(const gdft_gipaw_cfg *cfg, const double a_lat[9], int natm,
     if (vol < lc.eps)
         return -1;
 
-    const double a2 = _GIPAW_ALPHA_FS * _GIPAW_ALPHA_FS;
+    const double a2 = GDFT_ALPHA_FS * GDFT_ALPHA_FS;
     const size_t nb2 = (size_t)nb * (size_t)nb;
     double chi0[9] = { 0 };
     if (chi0_macro) {
@@ -907,7 +906,7 @@ int gdft_gipaw_nmr_pbc(const gdft_job *job, const gdft_gipaw_cfg *cfg,
         fk[b] = 2.0;
 
     const double wk = 1.0 / (double)nk_tot;
-    const double a2 = _GIPAW_ALPHA_FS * _GIPAW_ALPHA_FS;
+    const double a2 = GDFT_ALPHA_FS * GDFT_ALPHA_FS;
     const double chi_pref = -a2 / (6.0 * vol);
     double chi0[9] = { 0 };
     static const int eps_b[3] = { 1, 2, 0 };
@@ -1261,7 +1260,7 @@ double gdft_gipaw_xray_ff(int z, double q_bohr) {
     if (z <= 0)
         return 0.0;
     const double q = (q_bohr > 0.0) ? q_bohr : 0.0;
-    const double s = q / (_GIPAW_FOUR_PI * (GDFT_BOHR_M * 1e10));
+    const double s = q / (_GIPAW_FOUR_PI * GDFT_BOHR_ANG);
     const double s2 = s * s;
     const size_t n_tbl = sizeof(_GIPAW_CM_TBL) / sizeof(_GIPAW_CM_TBL[0]);
     for (size_t i = 0; i < n_tbl; i++) {

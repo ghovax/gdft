@@ -111,12 +111,11 @@ static double comp_zpe_hess(const gdft_job *job, const double *xyz, const double
     }
     gdft_symz(dof, hmw, 0.5, 1.0, 0, hmw, 1);
     double zpe = 0.0;
-    /* Mass-weighted eigenvalue in Ha / (bohr^2 * amu) -> angular frequency in Ha via sqrt(eval / 1822.888486209). */
-    static const double AMU_TO_ME = 1822.888486209;
+    /* Mass-weighted eigenvalue in Ha / (bohr^2 * amu) -> angular frequency in Ha via sqrt(eval / GDFT_AMU_ME). */
     if (gdft_eigh(job->bl, dof, hmw, evals) == 0) {
         for (int k = 0; k < dof; k++) {
             if (evals[k] > 1e-7)
-                zpe += 0.5 * sqrt(evals[k] / AMU_TO_ME);
+                zpe += 0.5 * sqrt(evals[k] / GDFT_AMU_ME);
         }
     }
     gdft_arena_free(am);

@@ -1,5 +1,6 @@
 /* Singlet-triplet Spin-Orbit Coupling (SOC) matrix elements for TDA, RPA/TDDFT, and ADC(2). */
 #include "gdft/gdft_arena.h"
+#include "gdft/gdft_common.h"
 #include "gdft/gdft_blas.h"
 #include "gdft/gdft_excited.h"
 #include "gdft/gdft_trc.h"
@@ -10,7 +11,6 @@
 #include <omp.h>
 #endif
 
-static const double _SOC_HA2CM = 219474.63136320;
 static const double _SOC_INV_SQRT2 = 0.70710678118654752440;
 
 static void _soc_ao2mo(const gdft_blas *bl, int64_t n, int64_t m1, int64_t m2,
@@ -31,7 +31,7 @@ static inline void _soc_cart_sph(double vx, double vy, double vz, double *re3, d
     im3[1] = vz;
     re3[2] = -_SOC_INV_SQRT2 * vy;
     im3[2] = -_SOC_INV_SQRT2 * vx;
-    *rms_cm = sqrt(vx * vx + vy * vy + vz * vz) * _SOC_HA2CM;
+    *rms_cm = sqrt(vx * vx + vy * vy + vz * vz) * GDFT_HA_CM;
 }
 
 int gdft_soc_st(const void *blas, int64_t n, int64_t nocc, int64_t nvirt,

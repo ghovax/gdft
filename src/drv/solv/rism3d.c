@@ -13,9 +13,6 @@
 #include <string.h>
 
 static const double _RISM_PI = 3.14159265358979323846;
-static const double _RISM_KB_HA = 3.166811563e-6; /* Ha / K */
-static const double _RISM_BOHR_ANG = 0.529177210903;
-static const double _RISM_KCAL_HA = 627.5094740631;
 
 
 
@@ -29,8 +26,8 @@ static void rism_solute_lj(int z, double *sig_bohr, double *eps_ha) {
     else if (z == 9) { sig_a = 2.95; eps_kcal = 0.061; }
     else if (z == 16) { sig_a = 3.56; eps_kcal = 0.250; }
     else if (z == 17) { sig_a = 3.47; eps_kcal = 0.265; }
-    *sig_bohr = sig_a / _RISM_BOHR_ANG;
-    *eps_ha = eps_kcal / _RISM_KCAL_HA;
+    *sig_bohr = sig_a / GDFT_BOHR_ANG;
+    *eps_ha = eps_kcal / GDFT_HA_KCAL;
 }
 
 /* Solve 3D-RISM-KH on a 3D-FFT grid with MDIIS and exact variational analytic nuclear gradients. */
@@ -47,20 +44,20 @@ int gdft_rism3d_run(int natm, const int *z, const double *xyz, const double *cha
     ng = p2;
     const double box_l = (cfg && cfg->box_bohr > 4.0) ? cfg->box_bohr : 24.0;
     const double temp_k = (cfg && cfg->temp_k > 0.0) ? cfg->temp_k : 298.15;
-    const double beta = 1.0 / (temp_k * _RISM_KB_HA);
+    const double beta = 1.0 / (temp_k * GDFT_KB_HA);
     const double tol = (cfg && cfg->tol > 0.0) ? cfg->tol : 1.0e-9;
     const int max_iter = (cfg && cfg->max_iter > 0) ? cfg->max_iter : 250;
     const int nthr = (cfg && cfg->nthreads > 0) ? cfg->nthreads : 1;
 
     /* 2-site SPC/E water solvent model (O, H with multiplicity 1 and 2) */
     const int ns = 2;
-    const double rho_w = 0.033329 * (_RISM_BOHR_ANG * _RISM_BOHR_ANG * _RISM_BOHR_ANG); /* molecules / bohr^3 */
+    const double rho_w = 0.033329 * (GDFT_BOHR_ANG * GDFT_BOHR_ANG * GDFT_BOHR_ANG); /* molecules / bohr^3 */
     const double rho_s[2] = { rho_w, 2.0 * rho_w };
     const double q_s[2] = { -0.8476, 0.4238 };
-    const double sig_s[2] = { 3.1657 / _RISM_BOHR_ANG, 0.70 / _RISM_BOHR_ANG };
-    const double eps_s[2] = { 0.1553 / _RISM_KCAL_HA, 0.046 / _RISM_KCAL_HA };
-    const double d_oh = 1.0 / _RISM_BOHR_ANG; /* SPC/E O-H bond length in bohr */
-    const double d_hh = 1.63298 / _RISM_BOHR_ANG;
+    const double sig_s[2] = { 3.1657 / GDFT_BOHR_ANG, 0.70 / GDFT_BOHR_ANG };
+    const double eps_s[2] = { 0.1553 / GDFT_HA_KCAL, 0.046 / GDFT_HA_KCAL };
+    const double d_oh = 1.0 / GDFT_BOHR_ANG; /* SPC/E O-H bond length in bohr */
+    const double d_hh = 1.63298 / GDFT_BOHR_ANG;
 
     const int64_t ntot = (int64_t)ng * (int64_t)ng * (int64_t)ng;
     const double dr = box_l / (double)ng;
@@ -359,7 +356,7 @@ int gdft_rism3d_run(int natm, const int *z, const double *xyz, const double *cha
     out->iters = it + 1;
     out->residual = res_norm;
     out->dg_solv_ha = dg_kh;
-    out->dg_solv_kcal = dg_kh * _RISM_KCAL_HA;
+    out->dg_solv_kcal = dg_kh * GDFT_HA_KCAL;
 
     /* Exact Variational Analytic Nuclear Gradient: d(Delta_mu_KH)/dR_A = sum_{s, r} rho_s * dV * g_s(r) * du_s(r)/dR_A */
     if (grad_out) {

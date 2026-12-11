@@ -11,9 +11,6 @@
 #include <stdlib.h>
 #include <string.h>
 
-static const double _AU_TO_CM = 219474.6313705;
-static const double _AU_TO_CM3 = 1.0571898498038378e+16; /* cube of _AU_TO_CM */
-static const double _AMU_TO_ME = 1822.888486209;
 static const double _VPT2_DQ = 0.05;
 static const double _VPT2_WMIN_CM = 10.0;
 static const double _VPT2_SYM_TOL = 1e-4;
@@ -133,8 +130,8 @@ static int vpt2_compute_f3f4(const gdft_job *job, const double *modes, const dou
         const double wi_cm = wnum[i];
         if (wi_cm < _VPT2_WMIN_CM)
             continue;
-        const double wi = wi_cm / _AU_TO_CM;
-        const double dq = _VPT2_DQ / sqrt(wi * _AMU_TO_ME);
+        const double wi = wi_cm / GDFT_HA_CM;
+        const double dq = _VPT2_DQ / sqrt(wi * GDFT_AMU_ME);
         for (int a = 0; a < nx; a++)
             step_v[a] = dq * modes[i * nx + a] / sqrt(masses[a / 3]);
 
@@ -144,8 +141,8 @@ static int vpt2_compute_f3f4(const gdft_job *job, const double *modes, const dou
             for (int k = 0; k < i && !mapped; k++) {
                 if (!done[k] || fabs(wnum[k] - wi_cm) > 0.5)
                     continue;
-                const double wk = wnum[k] / _AU_TO_CM;
-                const double dqk = _VPT2_DQ / sqrt(wk * _AMU_TO_ME);
+                const double wk = wnum[k] / GDFT_HA_CM;
+                const double dqk = _VPT2_DQ / sqrt(wk * GDFT_AMU_ME);
                 for (int a = 0; a < nx; a++)
                     xyz_p[a] = dqk * modes[k * nx + a] / sqrt(masses[a / 3]);
                 for (int g = 1; g < pgo.nabel && !mapped; g++) {
@@ -211,12 +208,12 @@ static int vpt2_compute_f3f4(const gdft_job *job, const double *modes, const dou
         for (int j = 0; j < nmode; j++) {
             double gp_j = 0.0, gm_j = 0.0, g0_j = 0.0;
             for (int a = 0; a < nx; a++) {
-                const double w = modes[j * nx + a] / sqrt(masses[a / 3] * _AMU_TO_ME);
+                const double w = modes[j * nx + a] / sqrt(masses[a / 3] * GDFT_AMU_ME);
                 gp_j += gp[a] * w;
                 gm_j += gm[a] * w;
                 g0_j += g0[a] * w;
             }
-            const double d2q = dq * sqrt(_AMU_TO_ME);
+            const double d2q = dq * sqrt(GDFT_AMU_ME);
             f3[j * nmode + i] = (gp_j + gm_j - 2.0 * g0_j) / (d2q * d2q);
             if (j == i)
                 f4[i * nmode + i] = (gp_j - gm_j - 2.0 * wi * wi * d2q) / (d2q * d2q * d2q / 3.0);
@@ -293,14 +290,14 @@ static int vpt2_gvpt2_polyads(const gdft_job *job, int nmode, const double *wnum
         if (wnum[i] < _VPT2_WMIN_CM || !active[i])
             continue;
         int need_ov = 0;
-        const double wi = wnum[i], wi_au = wi / _AU_TO_CM;
+        const double wi = wnum[i], wi_au = wi / GDFT_HA_CM;
         for (int j = 0; j < nmode && !need_ov; j++) {
             if (j == i || wnum[j] < _VPT2_WMIN_CM || !active[j])
                 continue;
             const double dw = fabs(2.0 * wi - wnum[j]);
             if (dw < k11) {
-                const double phi = f3[j * nmode + i] / (wi_au * sqrt(wnum[j] / _AU_TO_CM));
-                const double wc = phi * _AU_TO_CM * 0.25;
+                const double phi = f3[j * nmode + i] / (wi_au * sqrt(wnum[j] / GDFT_HA_CM));
+                const double wc = phi * GDFT_HA_CM * 0.25;
                 if (fabs(wc) >= (k11mini > 0.0 ? k11mini : 1.0))
                     need_ov = 1;
             }
@@ -329,8 +326,8 @@ static int vpt2_gvpt2_polyads(const gdft_job *job, int nmode, const double *wnum
                     continue;
                 if (fabs(wnum[i] + wnum[j] - wnum[q]) < k11 && fabs(f3[q * nmode + i]) > 0.0 && fabs(f3[q * nmode + j]) > 0.0) {
                     const double f_est = 0.5 * (fabs(f3[q * nmode + i]) + fabs(f3[q * nmode + j]));
-                    const double phi = f_est / sqrt((wnum[i] / _AU_TO_CM) * (wnum[j] / _AU_TO_CM) * (wnum[q] / _AU_TO_CM));
-                    if (phi * _AU_TO_CM / sqrt(8.0) >= (k11mini > 0.0 ? k11mini : 1.0))
+                    const double phi = f_est / sqrt((wnum[i] / GDFT_HA_CM) * (wnum[j] / GDFT_HA_CM) * (wnum[q] / GDFT_HA_CM));
+                    if (phi * GDFT_HA_CM / sqrt(8.0) >= (k11mini > 0.0 ? k11mini : 1.0))
                         need_comb = 1;
                 }
             }
@@ -367,8 +364,8 @@ static int vpt2_gvpt2_polyads(const gdft_job *job, int nmode, const double *wnum
             if (st[a].kind == 0 && st[b].kind == 1 && st[a].m1 != st[b].m1) {
                 const int j = st[a].m1, i = st[b].m1;
                 if (fabs(2.0 * wnum[i] - wnum[j]) < k11) {
-                    const double phi = f3[j * nmode + i] / ((wnum[i] / _AU_TO_CM) * sqrt(wnum[j] / _AU_TO_CM));
-                    const double wc = phi * _AU_TO_CM * 0.25;
+                    const double phi = f3[j * nmode + i] / ((wnum[i] / GDFT_HA_CM) * sqrt(wnum[j] / GDFT_HA_CM));
+                    const double wc = phi * GDFT_HA_CM * 0.25;
                     if (fabs(wc) >= (k11mini > 0.0 ? k11mini : 1.0))
                         w_ab = wc;
                 }
@@ -378,8 +375,8 @@ static int vpt2_gvpt2_polyads(const gdft_job *job, int nmode, const double *wnum
                 const int q = st[a].m1, i = st[b].m1, j = st[b].m2;
                 if (fabs(wnum[i] + wnum[j] - wnum[q]) < k11 && fabs(f3[q * nmode + i]) > 0.0 && fabs(f3[q * nmode + j]) > 0.0) {
                     const double f_est = 0.5 * (f3[q * nmode + i] + f3[q * nmode + j]);
-                    const double phi = f_est / sqrt((wnum[i] / _AU_TO_CM) * (wnum[j] / _AU_TO_CM) * (wnum[q] / _AU_TO_CM));
-                    const double wc = phi * _AU_TO_CM / sqrt(8.0);
+                    const double phi = f_est / sqrt((wnum[i] / GDFT_HA_CM) * (wnum[j] / GDFT_HA_CM) * (wnum[q] / GDFT_HA_CM));
+                    const double wc = phi * GDFT_HA_CM / sqrt(8.0);
                     if (fabs(wc) >= (k11mini > 0.0 ? k11mini : 1.0))
                         w_ab = wc;
                 }
@@ -388,8 +385,8 @@ static int vpt2_gvpt2_polyads(const gdft_job *job, int nmode, const double *wnum
             else if (st[a].kind == 1 && st[b].kind == 1 && f4) {
                 const int i = st[a].m1, j = st[b].m1;
                 if (fabs(2.0 * wnum[i] - 2.0 * wnum[j]) < k_dd) {
-                    const double wi_au = wnum[i] / _AU_TO_CM, wj_au = wnum[j] / _AU_TO_CM;
-                    const double k_dd_val = 0.125 * (f4[i * nmode + i] + f4[j * nmode + j]) / (wi_au * wj_au) * _AU_TO_CM;
+                    const double wi_au = wnum[i] / GDFT_HA_CM, wj_au = wnum[j] / GDFT_HA_CM;
+                    const double k_dd_val = 0.125 * (f4[i * nmode + i] + f4[j * nmode + j]) / (wi_au * wj_au) * GDFT_HA_CM;
                     if (fabs(k_dd_val) > 1.0 && fabs(k_dd_val) < 200.0)
                         w_ab = 0.25 * k_dd_val;
                 }
@@ -481,15 +478,15 @@ int gdft_vpt2_finalize(const gdft_job *job, int nmode, const double *wnum, const
             anharm_wnum[i] = wi;
             continue;
         }
-        const double wi_au = wi / _AU_TO_CM;
+        const double wi_au = wi / GDFT_HA_CM;
         const double phi_iii = f3[i * nmode + i] / pow(wi_au, 1.5);
         const double phi_iiii = f4[i * nmode + i] / (wi_au * wi_au);
-        chi[i * nmode + i] = (1.0 / 16.0) * (phi_iiii * wi_au - (5.0 / 3.0) * phi_iii * phi_iii * wi_au) * _AU_TO_CM;
+        chi[i * nmode + i] = (1.0 / 16.0) * (phi_iiii * wi_au - (5.0 / 3.0) * phi_iii * phi_iii * wi_au) * GDFT_HA_CM;
         for (int j = 0; j < nmode; j++) {
             if (j == i || wnum[j] < _VPT2_WMIN_CM || !active[j])
                 continue;
             const double wj = (double)wnum[j];
-            const double wj_au = fabs(wj) / _AU_TO_CM;
+            const double wj_au = fabs(wj) / GDFT_HA_CM;
             const double det = 2.0 * wi - wj;
             if (k11 > 0.0 && fabs(det) < k11) {
                 chi[i * nmode + j] = 0.0;
@@ -500,15 +497,15 @@ int gdft_vpt2_finalize(const gdft_job *job, int nmode, const double *wnum, const
                 /* HDCPT2 interpolation T*D^2/(D^2+W^2) in detuned form: sigma is the coupling
                  * |W| = |phi|/4, so the term recovers PT2 far away, vanishes smoothly through
                  * D -> 0 bounded by the coupling scale, and never forms 1/d (no overflow). */
-                const double wc0 = phi_iij * _AU_TO_CM * 0.25;
+                const double wc0 = phi_iij * GDFT_HA_CM * 0.25;
                 const double sum = 2.0 * wi + wj;
                 const double num = wi_au * wi_au * (8.0 * wi_au * wi_au - 3.0 * wj_au * wj_au);
-                chi[i * nmode + j] = -0.25 * phi_iij * phi_iij * num * _AU_TO_CM3 * det
+                chi[i * nmode + j] = -0.25 * phi_iij * phi_iij * num * (GDFT_HA_CM * GDFT_HA_CM * GDFT_HA_CM) * det
                     / (sum * (det * det + wc0 * wc0));
             } else if (fabs(4.0 * wi_au * wi_au - wj_au * wj_au) > 1e-6) {
                 const double d = 4.0 * wi_au * wi_au - wj_au * wj_au;
                 const double res_term = (wi_au * wi_au * wj_au * (8.0 * wi_au * wi_au - 3.0 * wj_au * wj_au)) / (wj_au * d);
-                chi[i * nmode + j] = -0.25 * phi_iij * phi_iij * res_term * _AU_TO_CM;
+                chi[i * nmode + j] = -0.25 * phi_iij * phi_iij * res_term * GDFT_HA_CM;
             } else {
                 chi[i * nmode + j] = 0.0;
             }
@@ -602,7 +599,7 @@ int gdft_vpt2_finalize(const gdft_job *job, int nmode, const double *wnum, const
             const double wi = (double)wnum[i];
             if (wi < _VPT2_WMIN_CM || used[i] || !active[i])
                 continue;
-            const double wi_au = wi / _AU_TO_CM;
+            const double wi_au = wi / GDFT_HA_CM;
             for (int j = 0; j < nmode; j++) {
                 if (j == i || used[j] || wnum[j] < _VPT2_WMIN_CM || !active[j])
                     continue;
@@ -611,8 +608,8 @@ int gdft_vpt2_finalize(const gdft_job *job, int nmode, const double *wnum, const
                     continue;
                 if (veto && (veto[i] || veto[j]))
                     continue;
-                const double phi = f3[j * nmode + i] / (wi_au * sqrt(wj / _AU_TO_CM));
-                const double wc = phi * _AU_TO_CM * 0.25;
+                const double phi = f3[j * nmode + i] / (wi_au * sqrt(wj / GDFT_HA_CM));
+                const double wc = phi * GDFT_HA_CM * 0.25;
                 if (veto13 && (veto13[i] || veto13[j]) && (k13mini <= 0.0 || fabs(wc) >= k13mini))
                     continue;
                 if (k11mini > 0.0 && fabs(wc) < k11mini)
@@ -698,7 +695,7 @@ int gdft_vib_duschinsky(int natm, int nmode, const double *masses_amu, const dou
             gdft_arena_free(mk);
             return -1;
         }
-        dx[a] = (xyz_init[a] - xyz_final[a]) * sqrt(masses_amu[a / 3] * _AMU_TO_ME);
+        dx[a] = (xyz_init[a] - xyz_final[a]) * sqrt(masses_amu[a / 3] * GDFT_AMU_ME);
     }
     for (int k = 0; k < nmode; k++) {
         const double *lf = modes_final + (size_t)k * nx;
@@ -1202,7 +1199,7 @@ int gdft_fcht_run(const gdft_blas *bl, int natm, int nmode, const double *masses
         return -1;
     }
     for (int i = 0; i < nmode; i++) {
-        const double wi = fmax(fabs(wnum_ex[i]) / _AU_TO_CM, 1e-6);
+        const double wi = fmax(fabs(wnum_ex[i]) / GDFT_HA_CM, 1e-6);
         w_au[i] = wi;
         hr_fac[i] = 0.5 * wi * kvec[i] * kvec[i];
     }
@@ -1216,7 +1213,7 @@ int gdft_fcht_run(const gdft_blas *bl, int natm, int nmode, const double *masses
         const double ov_1 = d_f[i] * ov_00;
         const double fc_1 = ov_1 * ov_1;
         const double ht_1 = (mode_kind >= 2) ? (fc_00 / (2.0 * w_au[i])) : 0.0;
-        band_wnum[i] = de_00 * _AU_TO_CM + wnum_ex[i];
+        band_wnum[i] = de_00 * GDFT_HA_CM + wnum_ex[i];
         band_int[i] = (mode_kind == 3) ? ht_1 : (fc_1 + ht_1);
     }
     gdft_arena_free(mark);

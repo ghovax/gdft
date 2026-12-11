@@ -15,8 +15,6 @@
 #endif
 
 #define _RT_PI 3.141592653589793238462643383279502884
-#define _RT_C_AU 137.035999084
-#define _RT_AMU_ME 1822.888486209
 
 enum {
     _RT_ROW_MAJOR = 101,
@@ -180,7 +178,7 @@ int gdft_rt_spectrum(int64_t n_pts, double dt, const double *dipole, const doubl
             if (strength_out)
                 strength_out[m] = (2.0 * w / _RT_PI) * im_alpha;
             if (sigma_out)
-                sigma_out[m] = (4.0 * _RT_PI * w / _RT_C_AU) * im_alpha;
+                sigma_out[m] = (4.0 * _RT_PI * w / GDFT_SPEED_LIGHT_AU) * im_alpha;
         }
     }
 
@@ -1372,7 +1370,7 @@ static int rt_init_state(const rt_ctx *ctx, const gdft_rt_cfg *cfg,
         memcpy(xyz, ctx->m->xyz_d, (size_t)dof * sizeof(double));
         for (int a = 0; a < natm; a++) {
             const double m_amu = gdft_pg_mass(ctx->m->z[a]);
-            mass[a] = (m_amu > 0.0 ? m_amu : 1.0) * _RT_AMU_ME;
+            mass[a] = (m_amu > 0.0 ? m_amu : 1.0) * GDFT_AMU_ME;
         }
         if (cfg->vel_init)
             memcpy(vel, cfg->vel_init, (size_t)dof * sizeof(double));

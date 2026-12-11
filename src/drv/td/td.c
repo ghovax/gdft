@@ -1,4 +1,5 @@
 #include <stdio.h>
+#include "gdft/gdft_common.h"
 #include <stdatomic.h>
 #ifdef _OPENMP
 #include <omp.h>
@@ -724,7 +725,7 @@ static void td_tda_iter_cb(void *vctx, int iter, int64_t sub_dim, int64_t nnew, 
         if (deltas[s] > max_res)
             max_res = deltas[s];
     if (ctx->ns > 0)
-        GDFT_COUNTER("td_e1", evals[0] * 27.211386245988);
+        GDFT_COUNTER("td_e1", evals[0] * GDFT_HA_EV);
     GDFT_COUNTER("td_sub", (double)sub_dim);
     GDFT_COUNTER("td_res", max_res);
     gdft_trc_flush();
@@ -932,7 +933,7 @@ static int davidson(td_op *op, int64_t want, int triplet, int paired, td_roots *
             for (int64_t s = 0; s < ns; s++)
                 max_res = fmax(max_res, (double)gdft_scf_max_f(dim, res_p + s * dim));
             if (ns > 0)
-                GDFT_COUNTER("td_e1", (double)energy[0] * 27.211386245988);
+                GDFT_COUNTER("td_e1", (double)energy[0] * GDFT_HA_EV);
             GDFT_COUNTER("td_sub", (double)size);
             GDFT_COUNTER("td_res", max_res);
             gdft_trc_flush();
@@ -2703,8 +2704,7 @@ int gdft_td_contract_multipole(int nao, int nocc, int nvirt, int ncomp, int nsta
 int gdft_td_osc_strength(int nstates, int velocity_gauge, int order, const double *e_ha,
     const double *tdip, const double *mdip, double *f_out) {
     GDFT_SPAN_FN("td");
-    static const double _SPEED_LIGHT_AU = 137.035999084;
-    if (nstates < 0)
+        if (nstates < 0)
         return -1;
     if (nstates == 0)
         return 0;
@@ -2712,7 +2712,7 @@ int gdft_td_osc_strength(int nstates, int velocity_gauge, int order, const doubl
         return -1;
     if (velocity_gauge && order > 0 && !mdip)
         return -1;
-    const double alpha = 1.0 / _SPEED_LIGHT_AU;
+    const double alpha = 1.0 / GDFT_SPEED_LIGHT_AU;
     const double mag_pref = (alpha * alpha) / 6.0;
     for (int s = 0; s < nstates; s++) {
         const double *d = tdip + (size_t)s * 3;

@@ -11,7 +11,6 @@
 #include <string.h>
 
 #define GDFT_NEGF_PI 3.14159265358979323846264338327950288
-#define GDFT_NEGF_AU_KELVIN (GDFT_HARTREE_J / GDFT_BOLTZMANN_JK)
 
 void gdft_negf_cfg_init(gdft_negf_cfg *cfg) {
     if (!cfg)
@@ -1143,7 +1142,7 @@ int gdft_negf_iv(const gdft_blas *blas, int nd, int nl, int nr, const double *h_
     if (!blas || !blas->dgemm || !negf_valid_cfg(&c))
         return GDFT_ERR_PARAM;
 
-    const double kt = c.temp_k / GDFT_NEGF_AU_KELVIN;
+    const double kt = c.temp_k / GDFT_AU_KELVIN;
     const double pref = c.spin_deg / (2.0 * GDFT_NEGF_PI);
     const double pad = c.fermi_cut * kt;
 
@@ -1308,7 +1307,7 @@ int gdft_negf_loe_iets(const gdft_blas *blas, int nd, const double *g_r, const d
     }
 
     if (n_bias > 0 && (dg_inel || iets)) {
-        const double kt = c.temp_k / GDFT_NEGF_AU_KELVIN;
+        const double kt = c.temp_k / GDFT_AU_KELVIN;
         const double g0 = c.spin_deg / (2.0 * GDFT_NEGF_PI);
         if (dg_inel)
             memset(dg_inel, 0, (size_t)n_bias * sizeof(double));

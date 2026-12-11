@@ -1,5 +1,6 @@
 /* Native C11 float64 GFN2-xTB energy and exact analytic nuclear gradient. */
 #include "gdft/gdft_arena.h"
+#include "gdft/gdft_common.h"
 #include "gdft/gdft_linalg.h"
 #include "gdft/gdft_nddo.h"
 #include "gdft/gdft_bcsr.h"
@@ -25,8 +26,6 @@ enum {
     _XTB_MAXSH_ATOM = 2
 };
 
-static const double _XTB_EV_TO_HA = 1.0 / 27.211386245988;
-static const double _XTB_KB_HA = 3.1668115634556e-6;
 static const double _XTB_KCN = 7.5;
 static const double _XTB_KEN = 0.0073;
 static const double _XTB_D4_S6 = 1.0;
@@ -171,8 +170,8 @@ static int xtb_build_shells(int natm, const int *z, _xtb_shell *sh, int *nsh_out
             const double inv_n = 1.0 / sqrt(norm2);
             for (int p = 0; p < _XTB_NPRIM; p++)
                 s->coef[p] *= inv_n;
-            s->h0 = el->hs * _XTB_EV_TO_HA;
-            s->kcn = el->kcn_s * _XTB_EV_TO_HA;
+            s->h0 = el->hs * (1.0 / GDFT_HA_EV);
+            s->kcn = el->kcn_s * (1.0 / GDFT_HA_EV);
             s->kpoly = el->kp_s;
             s->eta = el->eta_s;
             s->q0 = (el->nsh == 1) ? (double)el->nval : (el->nval >= 2 ? 2.0 : (double)el->nval);
@@ -201,8 +200,8 @@ static int xtb_build_shells(int natm, const int *z, _xtb_shell *sh, int *nsh_out
             const double inv_n = 1.0 / sqrt(norm2);
             for (int p = 0; p < _XTB_NPRIM; p++)
                 s->coef[p] *= inv_n;
-            s->h0 = el->hp * _XTB_EV_TO_HA;
-            s->kcn = el->kcn_p * _XTB_EV_TO_HA;
+            s->h0 = el->hp * (1.0 / GDFT_HA_EV);
+            s->kcn = el->kcn_p * (1.0 / GDFT_HA_EV);
             s->kpoly = el->kp_p;
             s->eta = el->eta_p;
             s->q0 = (el->nval > 2) ? (double)(el->nval - 2) : 0.0;
@@ -973,7 +972,7 @@ static int xtb_scc(const gdft_blas *bl, const _xtb_ctx *c, const gdft_bcsr *S, g
     int diis_n = 0, it = 0, conv = 0;
     double e_el = 0.0, e_el_prev = 0.0, e_h0 = 0.0, e_scc = 0.0;
     double prev_qrms = 1e30;
-    const double beta_ha = (temp_k > 0.0) ? (1.0 / (_XTB_KB_HA * temp_k)) : 0.0;
+    const double beta_ha = (temp_k > 0.0) ? (1.0 / (GDFT_KB_HA * temp_k)) : 0.0;
 
     for (it = 1; it <= max_iter; it++) {
         xtb_scc_pot(c, q_sh, m_sh, q_at, v_coul, v_sh, vs_sh);

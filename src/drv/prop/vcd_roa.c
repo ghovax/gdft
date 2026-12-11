@@ -11,14 +11,10 @@ extern int gdft_nmr_cphf_grid(const gdft_wfn *w, const gdft_job *job, const gdft
     int force_cosx, double *u_vo_out, double *s1_oo_out, double *s1_ao_out);
 
 /* Physical constants in atomic units and CGS conversion for VCD rotational strengths. */
-static const double _VCD_AMU_TO_ME = 1822.888486209;
-static const double _VCD_WNUM_FAC = 5140.487143385;
-static const double _VCD_WNUM_E = 4.5563352529120e-6;
 static const double _VCD_IR_FAC = 974.88011184;
 /* 1 a.u. of (e a0) * (e hbar / (m_e c)) in 1e-44 esu^2 cm^2 = 2 * e*a0 * mu_B * 1e44 = 9.428872e6. */
 static const double _VCD_AU_TO_CGS44 = 9.4288720e6;
 static const double _VCD_RIGID_TOL = 1e-6;
-static const double _ROA_C_AU = 137.035999084;
 /* Default laser angular frequency (532 nm green laser) in atomic units: hc / (532 nm * E_h). */
 static const double _ROA_LASER_AU = 0.085645;
 static const double _ROA_GAP_CUT = 1e-4;
@@ -341,7 +337,7 @@ static int roa_compute(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m
             }
         }
     }
-    bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, nx, 9, m2, _ROA_LASER_AU / _ROA_C_AU, nuc->u_mo, m2, w_gp, m2, 0.0, gp_x, 9);
+    bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, nx, 9, m2, _ROA_LASER_AU / GDFT_SPEED_LIGHT_AU, nuc->u_mo, m2, w_gp, m2, 0.0, gp_x, 9);
     if (q_mo)
         bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, nx, 27, m2, 1.0, nuc->u_mo, m2, m_all, m2, 0.0, a_x, 27);
 
@@ -349,7 +345,7 @@ static int roa_compute(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m
     for (int k = 0; k < nmode && k < 1536; k++) {
         double da[9] = { 0 }, dgp[9] = { 0 }, dA[27] = { 0 };
         for (int x = 0; x < nx; x++) {
-            const double s = mwc[x * nmode + k] / sqrt(_VCD_AMU_TO_ME);
+            const double s = mwc[x * nmode + k] / sqrt(GDFT_AMU_ME);
             for (int e = 0; e < 9; e++) {
                 da[e] += s * polard[x * 9 + e];
                 dgp[e] += s * gp_x[x * 9 + e];
@@ -374,7 +370,7 @@ static int roa_compute(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m
                             beta_a2 += 0.5 * _ROA_LASER_AU * da[3 * a + b] * eps * dA[g * 9 + 3 * d + b];
                     }
         /* Backscattering SCP(180 deg) ROA intensity Delta_z = (4 / c) * (24 * beta(G')^2 + 8 * beta(A)^2). */
-        spec->roa_cid[k] = (4.0 / _ROA_C_AU) * (24.0 * beta_gp2 + 8.0 * beta_a2);
+        spec->roa_cid[k] = (4.0 / GDFT_SPEED_LIGHT_AU) * (24.0 * beta_gp2 + 8.0 * beta_a2);
     }
 
     gdft_arena_free(amark);
@@ -426,7 +422,7 @@ int gdft_vcd_roa_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, 
         return -1;
     }
     double zpe = 0.0;
-    if (gdft_harm(job->bl, natm, masses, freq->hess, rigid, rrank, freq->dipd, _VCD_WNUM_FAC, _VCD_WNUM_E,
+    if (gdft_harm(job->bl, natm, masses, freq->hess, rigid, rrank, freq->dipd, (GDFT_HA_CM / sqrt(GDFT_AMU_ME)), (1.0 / GDFT_HA_CM),
             _VCD_IR_FAC, wnums, modes, &zpe, NULL) != 0) {
         gdft_arena_free(vmk);
         return -1;
@@ -480,7 +476,7 @@ int gdft_vcd_roa_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, 
                             mk[b] += s * aat[x * 3 + b];
                         }
                     }
-                    const double rk_au = (pk[0] * mk[0] + pk[1] * mk[1] + pk[2] * mk[2]) / _VCD_AMU_TO_ME;
+                    const double rk_au = (pk[0] * mk[0] + pk[1] * mk[1] + pk[2] * mk[2]) / GDFT_AMU_ME;
                     spec->vcd_r[k] = rk_au * _VCD_AU_TO_CGS44;
                 }
             }

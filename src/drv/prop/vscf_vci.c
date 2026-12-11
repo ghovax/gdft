@@ -14,7 +14,6 @@
 #include <omp.h>
 #endif
 
-static const double _VSCF_HA_CM = 219474.63136320;
 static const double _VSCF_PI = 3.14159265358979323846;
 
 
@@ -440,11 +439,11 @@ static int vscf_run_vci(const gdft_vscf_cfg *cfg, int M, int ng, int nm, int max
         }
         for (int s = 0; s < nst; s++) {
             out->vci_e[s] = e_vci[s];
-            out->vci_cm[s] = (e_vci[s] - e_vci[0]) * _VSCF_HA_CM;
+            out->vci_cm[s] = (e_vci[s] - e_vci[0]) * GDFT_HA_CM;
         }
         /* Match each mode's fundamental transition in VSCF, VMP2, and VCI (by max overlap with |1_k>). */
         for (int k = 0; k < M; k++) {
-            out->fund_vscf[k] = (meps[(size_t)k * (size_t)ng + 1] - meps[(size_t)k * (size_t)ng + 0]) * _VSCF_HA_CM;
+            out->fund_vscf[k] = (meps[(size_t)k * (size_t)ng + 1] - meps[(size_t)k * (size_t)ng + 0]) * GDFT_HA_CM;
             double e1_mp2 = e_vscf + (meps[(size_t)k * (size_t)ng + 1] - meps[(size_t)k * (size_t)ng + 0]);
             if (v2_mo) {
                 double d2_1k = 0.0;
@@ -470,7 +469,7 @@ static int vscf_run_vci(const gdft_vscf_cfg *cfg, int M, int ng, int nm, int max
                 }
                 e1_mp2 += d2_1k;
             }
-            out->fund_vmp2[k] = (e1_mp2 - zpe_vmp2) * _VSCF_HA_CM;
+            out->fund_vmp2[k] = (e1_mp2 - zpe_vmp2) * GDFT_HA_CM;
 
             int idx_1k = -1;
             for (int r = 0; r < vci_dim; r++) {
@@ -490,7 +489,7 @@ static int vscf_run_vci(const gdft_vscf_cfg *cfg, int M, int ng, int nm, int max
                         best_s = s;
                     }
                 }
-                out->fund_vci[k] = (e_vci[best_s] - e_vci[0]) * _VSCF_HA_CM;
+                out->fund_vci[k] = (e_vci[best_s] - e_vci[0]) * GDFT_HA_CM;
             }
         }
     }
@@ -829,7 +828,7 @@ int gdft_tt_vci_solve(const gdft_blas *bl, const gdft_nmr_pes *pes,
 #pragma omp parallel for schedule(static) num_threads(nth) if (nm > 1 && nth > 1)
 #endif
     for (int k = 0; k < nm; k++) {
-        const double wk_au = pes->wnum_cm[k] / _VSCF_HA_CM;
+        const double wk_au = pes->wnum_cm[k] / GDFT_HA_CM;
         double *hk = h1_all + (size_t)k * d * d;
         const double *v1 = pes->v1_grid + (size_t)k * ng;
         for (int a = 0; a < d; a++) {
@@ -1004,7 +1003,7 @@ int gdft_tt_vci_solve(const gdft_blas *bl, const gdft_nmr_pes *pes,
     }
 
     /* Folded-spectrum sorting around target_cm if requested */
-    for (int s = 0; s < nst; s++) evals_cm_out[s] = e_state[s] * _VSCF_HA_CM;
+    for (int s = 0; s < nst; s++) evals_cm_out[s] = e_state[s] * GDFT_HA_CM;
     if (cfg->target_cm > 0.0 && nst > 1) {
         for (int i = 0; i < nst; i++)
             for (int j = i + 1; j < nst; j++)
@@ -1064,7 +1063,7 @@ int gdft_mctdh_tdvp_step(const gdft_blas *bl, const gdft_nmr_pes *pes, gdft_tt_v
         const int rl = state->ranks[k], rr = state->ranks[k + 1];
         double *core = state->cores[k];
         if (!core) continue;
-        const double wk_au = pes->wnum_cm[k] / _VSCF_HA_CM;
+        const double wk_au = pes->wnum_cm[k] / GDFT_HA_CM;
         double n2 = 0.0, ek = 0.0;
         for (int a = 0; a < rl; a++) {
             for (int m = 0; m < d; m++) {

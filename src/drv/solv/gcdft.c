@@ -13,8 +13,6 @@
 #include <stdlib.h>
 #include <string.h>
 
-static const double _GC_KB_HA = 3.166811563e-6; /* Boltzmann constant in Ha / K */
-static const double _GC_HA_EV = 27.211386245988; /* Hartree to eV */
 static const double _GC_SHE_ABS_V = 4.44; /* Absolute SHE potential in V */
 enum { _GC_DIIS_MAX = 8 };
 static const double _GC_ANDERSON_BETA = 0.5;
@@ -377,10 +375,10 @@ int gdft_gcdft_run(const gdft_job *job, const gdft_gcdft_cfg *cfg, gdft_gcdft_re
         return -1;
     memset(out, 0, sizeof(*out));
     const double temp_k = (cfg && cfg->temp_k > 0.0) ? cfg->temp_k : 300.0;
-    const double sigma = (cfg && cfg->smear_ha > 0.0) ? cfg->smear_ha : (temp_k * _GC_KB_HA > 1.0e-3 ? temp_k * _GC_KB_HA : 0.005);
+    const double sigma = (cfg && cfg->smear_ha > 0.0) ? cfg->smear_ha : (temp_k * GDFT_KB_HA > 1.0e-3 ? temp_k * GDFT_KB_HA : 0.005);
     const double eps_s = (cfg && cfg->eps_solv >= 1.0) ? cfg->eps_solv : 78.3553;
     const double kappa = (cfg && cfg->kappa_bohr >= 0.0) ? cfg->kappa_bohr : 0.055; /* ~0.1 M 1:1 electrolyte */
-    const double mu_e = cfg ? (cfg->use_u_she ? -((cfg->u_she_v + _GC_SHE_ABS_V) / _GC_HA_EV) : cfg->mu_e_ha) : -0.163167;
+    const double mu_e = cfg ? (cfg->use_u_she ? -((cfg->u_she_v + _GC_SHE_ABS_V) / GDFT_HA_EV) : cfg->mu_e_ha) : -0.163167;
     const int max_iter = (cfg && cfg->max_iter > 0) ? cfg->max_iter : 120;
     const double tol = (cfg && cfg->tol > 0.0) ? cfg->tol : 1.0e-10;
     const int nth = job->nthreads > 0 ? job->nthreads : 1;

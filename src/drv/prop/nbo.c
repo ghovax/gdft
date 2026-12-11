@@ -11,7 +11,6 @@ static const double _NBO_POL_CUT = 0.1;
 static const double _NBO_DON_OCC = 0.8;
 static const double _NBO_ACC_OCC = 0.5;
 static const double _NBO_E2_GAP = 0.05;
-static const double _NBO_H2KCAL = 627.5095;
 
 int gdft_nbo_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, gdft_spec *spec) {
     const gdft_blas *bl = job->bl;
@@ -183,7 +182,7 @@ int gdft_nbo_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, gdft
             const double de = (double)(f_nao[j * n + j] - f_nao[i * n + i]);
             if (de > _NBO_E2_GAP) {
                 const double fij = (double)f_nao[i * n + j];
-                const double e2 = (double)p_nao[i * n + i] * (fij * fij) / de * _NBO_H2KCAL;
+                const double e2 = (double)p_nao[i * n + i] * (fij * fij) / de * GDFT_HA_KCAL;
                 if (e2 > e2_max)
                     e2_max = e2;
             }

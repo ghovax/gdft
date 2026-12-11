@@ -15,8 +15,6 @@
 #include <stdatomic.h>
 
 static const double _DFPT_PI = 3.14159265358979323846;
-static const double _DFPT_AMU_ME = 1822.888486209; /* 1 amu in electron masses */
-static const double _DFPT_HA_CM = 219474.6313632;  /* 1 Ha in cm^-1 */
 
 static double dfpt_recip(int n_tv, const double *tv, double bvec[9]) {
     memset(bvec, 0, 9 * sizeof(double));
@@ -279,7 +277,7 @@ static void dfpt_eval_qpts(const gdft_job *job, const double *mass_amu, const do
         double complex *Dq = gdft_take_zeros((size_t)(dof * dof) * sizeof(double complex));
         double *inv_sm = gdft_take((size_t)natm * sizeof(double));
         if (Dq && inv_sm) {
-            for (int a = 0; a < natm; a++) inv_sm[a] = 1.0 / sqrt(mass_amu[a] * _DFPT_AMU_ME);
+            for (int a = 0; a < natm; a++) inv_sm[a] = 1.0 / sqrt(mass_amu[a] * GDFT_AMU_ME);
             for (int r = 0; r < nr; r++) {
                 const double phase = qcart[0] * rvecs[3 * r + 0] + qcart[1] * rvecs[3 * r + 1] + qcart[2] * rvecs[3 * r + 2];
                 const double complex eip = cos(phase) + I * sin(phase);
@@ -314,7 +312,7 @@ static void dfpt_eval_qpts(const gdft_job *job, const double *mass_amu, const do
         gdft_zheev_z(job->bl, dof, (const double *)(Dq), evals, (double *)(NULL), 0);
         for (int k = 0; k < dof; k++) {
             const double ev = (fabs(evals[k]) < 1.0e-15) ? 0.0 : evals[k];
-            out->freqs_cm[iq * dof + k] = (ev >= 0.0) ? (sqrt(ev) * _DFPT_HA_CM) : (-sqrt(-ev) * _DFPT_HA_CM);
+            out->freqs_cm[iq * dof + k] = (ev >= 0.0) ? (sqrt(ev) * GDFT_HA_CM) : (-sqrt(-ev) * GDFT_HA_CM);
         }
         gdft_arena_free(tm);
     }
@@ -336,13 +334,13 @@ static void dfpt_eval_loto(const gdft_job *job, const double *mass_amu, double v
     const double na_pref = (qepsq > 1e-12) ? (4.0 * _DFPT_PI / (vol * qepsq)) : 0.0;
     double complex *D_loto = gdft_take_zeros((size_t)(dof * dof) * sizeof(double complex));
     for (int a = 0; a < natm; a++) {
-        const double ima = 1.0 / sqrt(mass_amu[a] * _DFPT_AMU_ME);
+        const double ima = 1.0 / sqrt(mass_amu[a] * GDFT_AMU_ME);
         double qza[3] = { 0, 0, 0 };
         for (int ax = 0; ax < 3; ax++)
             for (int g = 0; g < 3; g++)
                 qza[ax] += qd[g] * out->z_born[9 * a + 3 * g + ax];
         for (int b = 0; b < natm; b++) {
-            const double imb = 1.0 / sqrt(mass_amu[b] * _DFPT_AMU_ME);
+            const double imb = 1.0 / sqrt(mass_amu[b] * GDFT_AMU_ME);
             double qzb[3] = { 0, 0, 0 };
             for (int bx = 0; bx < 3; bx++)
                 for (int g = 0; g < 3; g++)
@@ -358,7 +356,7 @@ static void dfpt_eval_loto(const gdft_job *job, const double *mass_amu, double v
     gdft_zheev_z(job->bl, dof, (const double *)(D_loto), evals, (double *)(NULL), 0);
     for (int k = 0; k < dof; k++) {
         const double ev = (fabs(evals[k]) < 1.0e-15) ? 0.0 : evals[k];
-        out->loto_freqs_cm[k] = (ev >= 0.0) ? (sqrt(ev) * _DFPT_HA_CM) : (-sqrt(-ev) * _DFPT_HA_CM);
+        out->loto_freqs_cm[k] = (ev >= 0.0) ? (sqrt(ev) * GDFT_HA_CM) : (-sqrt(-ev) * GDFT_HA_CM);
     }
     gdft_arena_free(mk);
 }
@@ -656,9 +654,9 @@ int gdft_pbc_ifc_eval_q(const gdft_blas *bl, const gdft_pbc_ifc *ifc,
     }
     /* Symmetrize Hermitian D(q) and mass-weight */
     for (int A = 0; A < nat; A++) {
-        const double ima = 1.0 / sqrt((ifc->mass_amu[A] > 0.0 ? ifc->mass_amu[A] : 12.0) * _DFPT_AMU_ME);
+        const double ima = 1.0 / sqrt((ifc->mass_amu[A] > 0.0 ? ifc->mass_amu[A] : 12.0) * GDFT_AMU_ME);
         for (int B = A; B < nat; B++) {
-            const double imb = 1.0 / sqrt((ifc->mass_amu[B] > 0.0 ? ifc->mass_amu[B] : 12.0) * _DFPT_AMU_ME);
+            const double imb = 1.0 / sqrt((ifc->mass_amu[B] > 0.0 ? ifc->mass_amu[B] : 12.0) * GDFT_AMU_ME);
             for (int ax = 0; ax < 3; ax++) {
                 for (int bx = 0; bx < 3; bx++) {
                     const int i = A * 3 + ax, j = B * 3 + bx;
@@ -679,7 +677,7 @@ int gdft_pbc_ifc_eval_q(const gdft_blas *bl, const gdft_pbc_ifc *ifc,
     }
     for (int k = 0; k < dof; k++) {
         const double ev = (fabs(evals[k]) < 1.0e-15) ? 0.0 : evals[k];
-        omega_cm_out[k] = (ev >= 0.0) ? (sqrt(ev) * _DFPT_HA_CM) : (-sqrt(-ev) * _DFPT_HA_CM);
+        omega_cm_out[k] = (ev >= 0.0) ? (sqrt(ev) * GDFT_HA_CM) : (-sqrt(-ev) * GDFT_HA_CM);
     }
     if (evecs) {
         for (int idx = 0; idx < dof * dof; idx++) {

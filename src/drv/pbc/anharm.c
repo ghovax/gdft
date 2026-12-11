@@ -17,7 +17,6 @@
 #define GDFT_ANHARM_PI 3.14159265358979323846264338327950288
 #define GDFT_ANHARM_TWO_PI 6.28318530717958647692528676655900577
 #define GDFT_ANHARM_INV_SQRT2PI 0.39894228040143267793994605993438187
-#define GDFT_ANHARM_AU_KELVIN (GDFT_HARTREE_J / GDFT_BOLTZMANN_JK)
 
 
 void gdft_anharm_cfg_init(gdft_anharm_cfg *cfg) {
@@ -567,7 +566,7 @@ int gdft_anharm_linewidth(int n_atom, const double *masses, int64_t nnz, const i
     }
 
     const int n_mode = 3 * n_atom;
-    const double kbt = c.temp_k / GDFT_ANHARM_AU_KELVIN;
+    const double kbt = c.temp_k / GDFT_AU_KELVIN;
     double *n_bose = gdft_take((size_t)n_q * (size_t)n_mode * sizeof(double));
     for (int i = 0; i < n_q * n_mode; i++)
         n_bose[i] = omega[i] > c.freq_cut ? anharm_bose(omega[i], kbt, c.exp_clamp) : 0.0;
@@ -653,7 +652,7 @@ int gdft_anharm_kappa_rta(int n_q, int n_mode, double cell_vol, const double *om
         return GDFT_ERR_PARAM;
 
     memset(kappa, 0, 9 * sizeof(double));
-    const double kbt = c.temp_k / GDFT_ANHARM_AU_KELVIN;
+    const double kbt = c.temp_k / GDFT_AU_KELVIN;
     const double norm = 1.0 / ((double)n_q * cell_vol);
     const int total = n_q * n_mode;
     for (int idx = 0; idx < total; idx++) {
@@ -767,7 +766,7 @@ int gdft_anharm_sscha_sample(const gdft_blas *blas, int n_dof, const double *mas
         return rc;
     }
 
-    const double kbt = c.temp_k / GDFT_ANHARM_AU_KELVIN;
+    const double kbt = c.temp_k / GDFT_AU_KELVIN;
     for (int mu = 0; mu < n_dof; mu++) {
         const double om = w2[mu] > 0.0 ? sqrt(w2[mu]) : 0.0;
         omega_out[mu] = om;
@@ -872,7 +871,7 @@ int gdft_anharm_sscha_eval(const gdft_blas *blas, int n_dof, const double *masse
         return rc;
     }
 
-    const double kbt = c.temp_k / GDFT_ANHARM_AU_KELVIN;
+    const double kbt = c.temp_k / GDFT_AU_KELVIN;
     double f_harm = 0.0;
     for (int i = 0; i < n_dof; i++)
         sqrt_m[i] = sqrt(masses[i]);
@@ -1379,8 +1378,8 @@ int gdft_anharm_tc_ad(int n_w, const double *w_grid, const double *a2f, const gd
     const double f1 = cbrt(1.0 + pow(lam / l1, 1.5));
     const double f2 = 1.0 + ((w_2 / w_log - 1.0) * lam * lam) / (lam * lam + l2 * l2);
     if (tc_mcm_k_out)
-        *tc_mcm_k_out = tc_mcm_au * GDFT_ANHARM_AU_KELVIN;
-    *tc_ad_k_out = f1 * f2 * tc_mcm_au * GDFT_ANHARM_AU_KELVIN;
+        *tc_mcm_k_out = tc_mcm_au * GDFT_AU_KELVIN;
+    *tc_ad_k_out = f1 * f2 * tc_mcm_au * GDFT_AU_KELVIN;
     return GDFT_OK;
 }
 
@@ -1398,7 +1397,7 @@ int gdft_anharm_eliashberg(int n_w, const double *w_grid, const double *a2f, dou
         return GDFT_ERR_PARAM;
 
     const int nm = c.n_matsubara;
-    const double kbt = c.temp_k / GDFT_ANHARM_AU_KELVIN;
+    const double kbt = c.temp_k / GDFT_AU_KELVIN;
     const double pi_t = GDFT_ANHARM_PI * kbt;
 
     const gdft_mark mark = gdft_arena_mark();

@@ -1,6 +1,7 @@
 /* Exact O(N_modes^3) Time-Dependent Correlation-Function Vibronic Spectra (TD-FC / TD-HT)
  * for Absorption, Fluorescence Emission, ECD, and CPL at arbitrary temperature T. */
 #include "gdft/gdft_spec_nqd.h"
+#include "gdft/gdft_common.h"
 #include "gdft_arena.h"
 #include "gdft_fft.h"
 #include <complex.h>
@@ -12,7 +13,6 @@
 #endif
 
 static const double _VIB_PI = 3.14159265358979323846;
-static const double _VIB_KB_HA = 3.1668115634556e-6; /* Boltzmann constant in Ha/K */
 
 /* Complex LU factorization with partial pivoting for n x n row-major matrix A.
  * Computes log-determinant (re, im) and stores LU factors in place for linear solves and inversion. */
@@ -80,7 +80,7 @@ static double complex vib_chi_point(const gdft_vibronic_cfg *cfg, double t, doub
     const int is_emi = (cfg->spec_type == GDFT_VIB_EMI || cfg->spec_type == GDFT_VIB_CPL);
     const int is_chiral = (cfg->spec_type == GDFT_VIB_ECD || cfg->spec_type == GDFT_VIB_CPL);
     const double t_eff = is_emi ? -t : t;
-    const double beta = cfg->temp_k > 1e-6 ? 1.0 / (_VIB_KB_HA * cfg->temp_k) : 1e6;
+    const double beta = cfg->temp_k > 1e-6 ? 1.0 / (GDFT_KB_HA * cfg->temp_k) : 1e6;
 
     const gdft_mark am = gdft_arena_mark();
     double complex *mp = gdft_take_zeros(mm * sizeof(double complex));
@@ -344,6 +344,7 @@ int gdft_vibronic_td_run(const gdft_vibronic_cfg *cfg, gdft_vibronic_res *out) {
     const double gamma = cfg->gamma_hwhm > 0.0 ? cfg->gamma_hwhm : 2e-4;
     const double sigma = cfg->sigma_gauss > 0.0 ? cfg->sigma_gauss : 0.0;
     const int nth = cfg->nthreads > 0 ? cfg->nthreads : 1;
+    (void)nth;
 
     double complex *chi = calloc((size_t)n_fft, sizeof(double complex));
     out->omega = calloc((size_t)n_fft, sizeof(double));
@@ -494,10 +495,11 @@ int gdft_vibronic_td_fcht(const gdft_blas *bl, const gdft_vibronic_ctx *ctx,
     const int nloc = ctx->n_loc;
     const int nfft = ctx->n_fft;
     const int nth = (nthreads > 1) ? nthreads : 1;
+    (void)nth;
     const double dt = ctx->dt_au;
     const double mu2 = ctx->mu0[0] * ctx->mu0[0] + ctx->mu0[1] * ctx->mu0[1] + ctx->mu0[2] * ctx->mu0[2];
     const double ht2 = ctx->dmu_dq ? 1.0 : 0.0;
-    const double ha_to_cm = 219474.6313632;
+    const double ha_to_cm = GDFT_HA_CM;
     const gdft_mark am = gdft_arena_mark();
     double complex *chi = gdft_take_zeros((size_t)nfft * sizeof(double complex));
 

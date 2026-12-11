@@ -21,8 +21,6 @@ static const double _EPR_GAP_CUT = 1e-10;
 static const double _EPR_MHZ = 4476.307;
 static const double _EPR_PI = 3.14159265358979323846;
 static const double _EPR_GE = 2.00231930436256;
-static const double _EPR_ALPHA = 7.2973525693e-3; /* fine-structure constant 1/137.035999084 */
-static const double _EPR_HA_CM = 219474.63136320;
 static const double _EPR_HF_SCF_ERR = 5e-13;
 static const double _EPR_HF_SCF_ETOL = 1e-11;
 static const double _EPR_ERR_Z2_FLOOR = 1e-14; /* IEEE-754 commutator floor per Z^2 core scale */
@@ -264,7 +262,7 @@ static int epr_gtensor_wfn(const gdft_wfn *w, const gdft_job *job, const gdft_mo
             double tr_pt = 0.0;
             for (int64_t e = 0; e < nn; e++)
                 tr_pt += pspin[e] * t_ao[e];
-            const double rmc = -(_EPR_GE * _EPR_ALPHA * _EPR_ALPHA / (2.0 * S)) * tr_pt;
+            const double rmc = -(_EPR_GE * GDFT_ALPHA_FS * GDFT_ALPHA_FS / (2.0 * S)) * tr_pt;
             out->g_rmc[0] = out->g_rmc[4] = out->g_rmc[8] = rmc;
             free(t_ao);
         }
@@ -281,7 +279,7 @@ static int epr_gtensor_wfn(const gdft_wfn *w, const gdft_job *job, const gdft_mo
                     double tr = 0.0;
                     for (int64_t e = 0; e < nn; e++)
                         tr += pspin[e] * a11[ab * nn + e];
-                    out->g_gc[ab] = (_EPR_ALPHA * _EPR_ALPHA / (2.0 * S)) * tr;
+                    out->g_gc[ab] = (GDFT_ALPHA_FS * GDFT_ALPHA_FS / (2.0 * S)) * tr;
                 }
                 free(a11);
             }
@@ -292,7 +290,7 @@ static int epr_gtensor_wfn(const gdft_wfn *w, const gdft_job *job, const gdft_mo
                 for (int64_t e = 0; e < nn; e++)
                     tr_pv += pspin[e] * v_ao[e];
                 /* -V_nuc = sum_A Z_A / r_A; isotropic GC = (alpha^2 / (3*S)) * <-V_nuc>_spin. */
-                const double gc_iso = -(_EPR_ALPHA * _EPR_ALPHA / (3.0 * S)) * tr_pv;
+                const double gc_iso = -(GDFT_ALPHA_FS * GDFT_ALPHA_FS / (3.0 * S)) * tr_pv;
                 out->g_gc[0] = out->g_gc[4] = out->g_gc[8] = gc_iso;
                 free(v_ao);
             }
@@ -490,7 +488,7 @@ int gdft_epr_zfs_run(const gdft_job *job, int use_cp_neese, gdft_epr_zfs_res *ou
                             acc += f_ba * so_ba[(mu * nb + i) * va + a] * so_ba[(nu * nb + i) * va + a] / de;
                     }
             }
-            out->d_soc[idx] = acc * _EPR_HA_CM;
+            out->d_soc[idx] = acc * GDFT_HA_CM;
         }
     }
 
@@ -520,7 +518,7 @@ int gdft_epr_zfs_run(const gdft_job *job, int use_cp_neese, gdft_epr_zfs_res *ou
                     sp_atm[a] += acc;
                 }
             }
-            const double ss_pref = (_EPR_ALPHA * _EPR_ALPHA * _EPR_GE * _EPR_GE) / (4.0 * S * (2.0 * S - 1.0)) * _EPR_HA_CM;
+            const double ss_pref = (GDFT_ALPHA_FS * GDFT_ALPHA_FS * _EPR_GE * _EPR_GE) / (4.0 * S * (2.0 * S - 1.0)) * GDFT_HA_CM;
             for (int A = 0; A < m.natm; A++) {
                 for (int B = A + 1; B < m.natm; B++) {
                     const double dx = m.xyz_d[3 * A + 0] - m.xyz_d[3 * B + 0];
@@ -845,7 +843,7 @@ int gdft_epr_hyperfine_run(const gdft_job *job, double *a_iso_mhz, double *a_dip
             gdft_int_mat(job->ci->kin, 0, wk, T, m.ao_offs, shs, shs, 0, 1, n, n, m.atm, m.natm, m.bas, m.nbas, m.env, job->nthreads);
             gdft_int_mat(job->ci->nuc, 0, wn, V, m.ao_offs, shs, shs, 0, 1, n, n, m.atm, m.natm, m.bas, m.nbas, m.env, job->nthreads);
             gdft_int_mat(job->ci->pnucp, 0, ww, W, m.ao_offs, shs, shs, 0, 1, n, n, m.atm, m.natm, m.bas, m.nbas, m.env, job->nthreads);
-            if (gdft_x2c_decouple(job->bl, S, T, V, W, n, 1.0 / _EPR_ALPHA, 1e-12, X, R, NULL) == 0) {
+            if (gdft_x2c_decouple(job->bl, S, T, V, W, n, 1.0 / GDFT_ALPHA_FS, 1e-12, X, R, NULL) == 0) {
                 job->bl->dgemm(101, 111, 111, n, n, n, 1.0, R, n, pspin, n, 0.0, tmp, n);
                 job->bl->dgemm(101, 111, 112, n, n, n, 1.0, tmp, n, R, n, 0.0, pspin, n);
             }
@@ -953,7 +951,7 @@ int gdft_soc_ao_ints(const gdft_job *job, const double *dm_ao, gdft_soc_mode mod
         return -1;
 
     const int64_t n = m.nao, nn = n * n;
-    const double pre = 0.5 * _EPR_ALPHA * _EPR_ALPHA;
+    const double pre = 0.5 * GDFT_ALPHA_FS * GDFT_ALPHA_FS;
     const int nth = job->nthreads > 0 ? job->nthreads : 1;
     (void)nth;
     enum { _SOC_PTR_RINV = 4 };

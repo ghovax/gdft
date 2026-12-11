@@ -1,4 +1,5 @@
 #include "gdft.h"
+#include "gdft/gdft_common.h"
 #include "test.h"
 #include "test_blas.h"
 #include <string.h>
@@ -307,7 +308,7 @@ int main(void) {
     ASSERT_NEAR(gdft_solv_floor_radius(1.5, 0.0), 1.5, 0.0);
     ASSERT_NEAR(gdft_solv_floor_radius(1.5, -1.0), 1.5, 0.0);
     ASSERT_NEAR(gdft_solv_floor_radius(3.0, 1.0), 3.0, 0.0);
-    ASSERT_NEAR(gdft_solv_floor_radius(0.5, 1.0), (double)(1.0 * 1.8897261246257702), 0.0);
+    ASSERT_NEAR(gdft_solv_floor_radius(0.5, 1.0), (double)(1.0 / GDFT_BOHR_ANG), 0.0);
     ASSERT_NEAR(gdft_solv_floor_radius(0.5, 1.0), 1.88973, 1e-5);
 
     /* external-iteration stop: the cap hits, or both residuals clear; unset caps fall back to defaults */

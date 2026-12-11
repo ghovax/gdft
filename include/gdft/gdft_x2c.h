@@ -40,7 +40,7 @@ void gdft_dkh2_ham(const void *blas, const double *ovlp, const double *kin, cons
  * @param[in] nuc AO nuclear attraction matrix @f$ V @f$, shape `(n, n)` row-major.
  * @param[in] rel_vpot Small-component relativistic potential @f$ W = \langle \mathbf{p} V \cdot \mathbf{p} \rangle @f$, shape `(n, n)` row-major.
  * @param[in] n Number of spatial AO basis functions.
- * @param[in] light_speed Speed of light @f$ c @f$ in atomic units (<= 0 selects 137.035999084).
+ * @param[in] light_speed Speed of light @f$ c @f$ in atomic units (<= 0 selects GDFT_SPEED_LIGHT_AU = 137.03599917685017).
  * @param[in] tol Eigenvalue threshold for symmetric matrix powers (<= 0 selects 1e-12).
  * @param[out] x_out Decoupling matrix @f$ X @f$, shape `(n, n)` row-major (may be NULL).
  * @param[out] r_out Renormalization matrix @f$ R @f$, shape `(n, n)` row-major (may be NULL).
@@ -86,7 +86,7 @@ int gdft_x2c_pce_transform(const void *blas, int64_t n, const double *x_mat, con
  * @param[in] v_i Imaginary part of spinor nuclear attraction @f$ V @f$, shape `(n2c, n2c)`.
  * @param[in] w_r Real part of spinor @f$ W = \langle (\boldsymbol{\sigma}\cdot\mathbf{p}) V (\boldsymbol{\sigma}\cdot\mathbf{p}) \rangle @f$, shape `(n2c, n2c)`.
  * @param[in] w_i Imaginary part of spinor @f$ W @f$, shape `(n2c, n2c)`.
- * @param[in] light_speed Speed of light @f$ c @f$ in atomic units (<= 0 selects 137.03599967994).
+ * @param[in] light_speed Speed of light @f$ c @f$ in atomic units (<= 0 selects GDFT_SPEED_LIGHT_AU = 137.03599917685017).
  * @param[in] tol Metric eigenvalue cutoff (<= 0 selects 1e-12).
  * @param[out] x_r Real part of decoupling matrix @f$ X @f$, shape `(n2c, n2c)` (may be NULL).
  * @param[out] x_i Imaginary part of decoupling matrix @f$ X @f$, shape `(n2c, n2c)` (may be NULL).
@@ -162,7 +162,7 @@ typedef struct {
     int mode;             /**< Interaction level (gdft_dcb_mode). */
     int max_iter;         /**< Maximum SCF iterations (0 selects default 80). */
     int nthreads;         /**< OpenMP thread count (0 selects 1). */
-    double light_speed;   /**< Speed of light c in a.u. (<= 0 selects 137.03599967994). */
+    double light_speed;   /**< Speed of light c in a.u. (<= 0 selects GDFT_SPEED_LIGHT_AU = 137.03599917685017). */
     double e_nuc;         /**< Nuclear repulsion energy in Hartree. */
     double conv_tol;      /**< SCF energy convergence tolerance in Hartree (<= 0 selects 1e-9). */
     double lin_dep_tol;   /**< Metric eigenvalue threshold (<= 0 selects 1e-10). */

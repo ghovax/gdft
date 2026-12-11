@@ -17,7 +17,6 @@
 #include <string.h>
 
 enum { _X2C_PTR_RINV = 4 };
-static const double _X2C_C = 137.035999084;
 static const double _X2C_EIG_TOL = 1e-12;
 
 /* Symmetric matrix power A^p from eigendecomposition A = Q^T diag(w) Q (gdft_eigh row-wise). */
@@ -215,7 +214,7 @@ int gdft_x2c_so_amfi(const gdft_job *job, double *h_sf, double *h_so_xyz) {
 
     _x2c_state st = { 0 };
     if (!status)
-        status = x2c_build_state(bl, n, S, T, V, W, _X2C_C, &st);
+        status = x2c_build_state(bl, n, S, T, V, W, GDFT_SPEED_LIGHT_AU, &st);
     if (!status && h_sf) {
         bl->dgemm(101, 111, 111, n, n, n, 1.0, st.L, n, st.R, n, 0.0, tmp, n);
         bl->dgemm(101, 112, 111, n, n, n, 1.0, st.R, n, tmp, n, 0.0, h_sf, n);
@@ -268,7 +267,7 @@ int gdft_x2c_so_amfi(const gdft_job *job, double *h_sf, double *h_so_xyz) {
                 }
                 /* Picture-change transform: H_so^c = (1/(4c^2)) * (X*R)^T * W_so^c * (X*R). */
                 bl->dgemm(101, 111, 111, n, n, n, 1.0, st.X, n, st.R, n, 0.0, xr, n);
-                const double inv4c2 = 0.25 / (_X2C_C * _X2C_C);
+                const double inv4c2 = 0.25 / (GDFT_SPEED_LIGHT_AU * GDFT_SPEED_LIGHT_AU);
                 for (int c = 0; c < 3; c++) {
                     double *dst = h_so_xyz + c * nn;
                     bl->dgemm(101, 111, 111, n, n, n, inv4c2, w_so + c * nn, n, xr, n, 0.0, tmp, n);
@@ -300,7 +299,7 @@ int gdft_x2c_decouple(const void *blas_v, const double *ovlp, const double *kin,
     if (!blas_v || !ovlp || !kin || !nuc || !rel_vpot || n <= 0)
         return -1;
     const gdft_blas *bl = (const gdft_blas *)blas_v;
-    const double c_light = light_speed > 0.0 ? light_speed : _X2C_C;
+    const double c_light = light_speed > 0.0 ? light_speed : GDFT_SPEED_LIGHT_AU;
     const gdft_mark mark = gdft_arena_mark();
     _x2c_state st = { 0 };
     int rc = x2c_build_state(bl, n, ovlp, kin, nuc, rel_vpot, c_light, &st);

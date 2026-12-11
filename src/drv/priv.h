@@ -1,6 +1,7 @@
 /* Shared state of the molecular drivers. */
 #pragma once
 #include "../../include/gdft.h"
+#include "../../include/gdft/gdft_common.h"
 #include "../../include/gdft/gdft_trc.h"
 #include "../integrals/df_pk.h"
 #include <math.h>
@@ -24,7 +25,7 @@ enum { ATOM_OF = 0,
     PTR_COEFF = 6 };
 #endif
 
-#define BOHR_ANG 1.8897261246257702
+#define BOHR_ANG (1.0 / GDFT_BOHR_ANG)
 
 typedef struct {
     int natm, nbas, nao, nelec, nocc; /* nocc: occupied orbitals of the first spin */

@@ -15,9 +15,6 @@ static const double _ADMP_MU_E = 180.0;
 #include "gdft_linalg.h"
 #include <stdatomic.h>
 
-static const double _AMU_ME = 1822.888486209;
-static const double _FS_AU = 41.341373335;
-static const double _KB_HA = 3.166811563e-6;
 static const double _MD_PI = 3.14159265358979323846;
 
 static double lcg_norm(uint64_t *rng) {
@@ -50,7 +47,7 @@ static void init_vel(int natm, const double *mass, double temp_k, double dke, co
         uint64_t rng = rng_seed ? rng_seed : 0x9e3779b97f4a7c15ULL;
         double p_cm[3] = { 0 }, m_tot = 0.0;
         for (int a = 0; a < natm; a++) {
-            const double sig = sqrt(_KB_HA * t_draw / mass[a]);
+            const double sig = sqrt(GDFT_KB_HA * t_draw / mass[a]);
             m_tot += mass[a];
             for (int c = 0; c < 3; c++) {
                 v[3 * a + c] = sig * lcg_norm(&rng);
@@ -65,7 +62,7 @@ static void init_vel(int natm, const double *mass, double temp_k, double dke, co
     for (int a = 0; a < natm; a++)
         for (int c = 0; c < 3; c++)
             ek += 0.5 * mass[a] * v[3 * a + c] * v[3 * a + c];
-    const double target = dke > 0.0 ? dke : 0.5 * (double)dof * _KB_HA * temp_k;
+    const double target = dke > 0.0 ? dke : 0.5 * (double)dof * GDFT_KB_HA * temp_k;
     /* a zero-velocity input stays zero even under DKE: there is no direction to scale, and inventing one
      * would silently discard the caller's explicit input */
     if (ek > 1e-16 && target > 0.0) {
@@ -109,10 +106,10 @@ static void bussi_csvr_thermostat(int natm, const double *mass, double dt, doubl
     if (nf <= 0 || t_tgt <= 0.0 || tau <= 0.0)
         return;
     double ek = kinetic_energy(natm, mass, v);
-    const double k_bar = 0.5 * (double)nf * _KB_HA * t_tgt;
+    const double k_bar = 0.5 * (double)nf * GDFT_KB_HA * t_tgt;
     if (ek <= 1e-18) {
         for (int a = 0; a < natm; a++) {
-            const double sig = sqrt(_KB_HA * t_tgt / mass[a]);
+            const double sig = sqrt(GDFT_KB_HA * t_tgt / mass[a]);
             for (int c = 0; c < 3; c++)
                 v[3 * a + c] = sig * lcg_norm(rng);
         }
@@ -150,7 +147,7 @@ static void langevin_ou_step(int natm, const double *mass, double dt, double gam
     const double c1 = exp(-gamma * dt);
     const double c2 = sqrt(1.0 - c1 * c1);
     for (int a = 0; a < natm; a++) {
-        const double sig = c2 * sqrt(_KB_HA * t_tgt / mass[a]);
+        const double sig = c2 * sqrt(GDFT_KB_HA * t_tgt / mass[a]);
         for (int c = 0; c < 3; c++)
             v[3 * a + c] = c1 * v[3 * a + c] + sig * lcg_norm(rng);
     }
@@ -181,7 +178,7 @@ int gdft_md_run(const gdft_job *job, int admp, int nvt, int maxpoints, double st
     const int natm = job->natm, dof = 3 * natm;
     const int nsteps = maxpoints > 0 ? maxpoints : 10;
     const double dt_fs = stepsize_fs > 0.0 ? stepsize_fs : (admp ? 0.2 : 0.5);
-    const double dt = dt_fs * _FS_AU;
+    const double dt = dt_fs * (1.0 / GDFT_AU_FS);
     const double t_tgt = temp_k > 0.0 ? temp_k : 300.0;
 
     double *x = gdft_take((size_t)dof * sizeof(double));
@@ -194,13 +191,13 @@ int gdft_md_run(const gdft_job *job, int admp, int nvt, int maxpoints, double st
     memcpy(x, job->xyz, (size_t)dof * sizeof(double));
     for (int a = 0; a < natm; a++) {
         const double m_amu = gdft_pg_mass(job->z[a]);
-        mass[a] = (m_amu > 0.0 ? m_amu : 1.0) * _AMU_ME;
+        mass[a] = (m_amu > 0.0 ? m_amu : 1.0) * GDFT_AMU_ME;
     }
     init_vel(natm, mass, temp_k > 0.0 ? temp_k : 300.0, job->md_dke, vel_in, v, job->md_seed);
     if (!vel_in && natm > 1) {
         remove_com_drift(natm, mass, v);
         const double ek0 = kinetic_energy(natm, mass, v);
-        const double ek_tgt = job->md_dke > 0.0 ? job->md_dke : 0.5 * (double)(dof - 3) * _KB_HA * t_tgt;
+        const double ek_tgt = job->md_dke > 0.0 ? job->md_dke : 0.5 * (double)(dof - 3) * GDFT_KB_HA * t_tgt;
         if (ek0 > 1e-18 && ek_tgt > 0.0) {
             const double sc = sqrt(ek_tgt / ek0);
             for (int i = 0; i < dof; i++)
@@ -273,11 +270,11 @@ int gdft_md_run(const gdft_job *job, int admp, int nvt, int maxpoints, double st
     }
 
     /* the ElectronMass override converts amu to atomic units; non-positive keeps the 0.1 amu default */
-    const double mu_e = job->admp_mass > 0.0 ? job->admp_mass * _AMU_ME : _ADMP_MU_E;
+    const double mu_e = job->admp_mass > 0.0 ? job->admp_mass * GDFT_AMU_ME : _ADMP_MU_E;
     double ek = kinetic_energy(natm, mass, v);
     double ep = one.energy, efict = 0.0;
     if (!status && trace) {
-        const gdft_md_pt mp = { .step = 0, .time_fs = 0.0, .e_pot = ep, .e_kin = ek, .e_tot = ep + ek, .temp_k = 2.0 * ek / ((double)dof * _KB_HA), .e_fict = efict };
+        const gdft_md_pt mp = { .step = 0, .time_fs = 0.0, .e_pot = ep, .e_kin = ek, .e_tot = ep + ek, .temp_k = 2.0 * ek / ((double)dof * GDFT_KB_HA), .e_fict = efict };
         trace(ctx, &mp);
     }
 
@@ -351,7 +348,7 @@ int gdft_md_run(const gdft_job *job, int admp, int nvt, int maxpoints, double st
         if (nvt == 1)
             bussi_csvr_thermostat(natm, mass, dt, thermo_tau, t_tgt, v, &thermo_rng);
         ek = kinetic_energy(natm, mass, v);
-        const double tk = 2.0 * ek / ((double)nf_t * _KB_HA);
+        const double tk = 2.0 * ek / ((double)nf_t * GDFT_KB_HA);
         if (trace) {
             const gdft_md_pt mp = { .step = step, .time_fs = (double)step * dt_fs, .e_pot = ep, .e_kin = ek, .e_tot = ep + ek + efict, .temp_k = tk, .e_fict = efict };
             trace(ctx, &mp);
@@ -400,7 +397,7 @@ int gdft_md_sample(const gdft_job *job, int admp, int nvt, int maxpoints, double
     }
     for (int a = 0; a < natm; a++) {
         const double m_amu = gdft_pg_mass(job->z[a]);
-        mass[a] = (m_amu > 0.0 ? m_amu : 1.0) * _AMU_ME;
+        mass[a] = (m_amu > 0.0 ? m_amu : 1.0) * GDFT_AMU_ME;
     }
     const double t_draw = temp_k > 0.0 ? temp_k : 300.0;
     const double tk = (nvt && job->md_rtemp > 0.0) ? job->md_rtemp : temp_k;
@@ -622,7 +619,7 @@ int gdft_fssh_run(int natm, const double *mass_amu, const double *xyz_init, cons
     const int nst = cfg->nstates;
     const int nsteps = cfg->nsteps > 0 ? cfg->nsteps : 10;
     const int nsub_base = cfg->elec_substeps > 0 ? cfg->elec_substeps : 40;
-    const double dt = (cfg->dt_fs > 0.0 ? cfg->dt_fs : 0.25) * _FS_AU;
+    const double dt = (cfg->dt_fs > 0.0 ? cfg->dt_fs : 0.25) * (1.0 / GDFT_AU_FS);
     const double edc_c = cfg->edc_c < 0.0 ? 0.0 : (cfg->edc_c > 0.0 ? cfg->edc_c : 0.1);
     int state = (cfg->init_state >= 0 && cfg->init_state < nst) ? cfg->init_state : 0;
     uint64_t rng = cfg->rng_seed ? cfg->rng_seed : 0x517cc1b727220a95ULL;
@@ -652,7 +649,7 @@ int gdft_fssh_run(int natm, const double *mass_amu, const double *xyz_init, cons
     memcpy(x, xyz_init, (size_t)dof * sizeof(double));
     memcpy(v, vel_init, (size_t)dof * sizeof(double));
     for (int a = 0; a < natm; a++)
-        mass[a] = (mass_amu[a] > 0.0 ? mass_amu[a] : 1.0) * _AMU_ME;
+        mass[a] = (mass_amu[a] > 0.0 ? mass_amu[a] : 1.0) * GDFT_AMU_ME;
     cr[state] = 1.0;
 
     int status = cfg->eval(natm, x, nst, e, g, nacv, cfg->eval_ctx);
@@ -776,9 +773,9 @@ int gdft_rpmd_run(const gdft_job *job, const gdft_rpmd_cfg *cfg, double *cent_xy
     const int natm = job->natm, dof = 3 * natm;
     const int P = (cfg && cfg->nbeads >= 1) ? cfg->nbeads : 8;
     const int nsteps = (cfg && cfg->nsteps > 0) ? cfg->nsteps : 50;
-    const double dt = ((cfg && cfg->dt_fs > 0.0) ? cfg->dt_fs : 0.25) * _FS_AU;
+    const double dt = ((cfg && cfg->dt_fs > 0.0) ? cfg->dt_fs : 0.25) * (1.0 / GDFT_AU_FS);
     const double temp_k = (cfg && cfg->temp_k > 0.0) ? cfg->temp_k : 300.0;
-    const double beta = 1.0 / (_KB_HA * temp_k);
+    const double beta = 1.0 / (GDFT_KB_HA * temp_k);
     const double beta_p = beta / (double)P;
     const double omega_p = (double)P / beta;
     const double pi = 3.14159265358979323846;
@@ -802,7 +799,7 @@ int gdft_rpmd_run(const gdft_job *job, const gdft_rpmd_cfg *cfg, double *cent_xy
 
     for (int a = 0; a < natm; a++) {
         const double m_amu = gdft_pg_mass(job->z[a]);
-        mass[a] = (m_amu > 0.0 ? m_amu : 1.0) * _AMU_ME;
+        mass[a] = (m_amu > 0.0 ? m_amu : 1.0) * GDFT_AMU_ME;
     }
     rpmd_build_orth_c(P, C);
     for (int k = 0; k < P; k++) {
@@ -811,7 +808,7 @@ int gdft_rpmd_run(const gdft_job *job, const gdft_rpmd_cfg *cfg, double *cent_xy
         if (k > 0)
             gamma_k = 2.0 * wk[k]; /* critical damping of internal ring-polymer modes (PILE) */
         else if (cfg && cfg->tau_cent > 0.0)
-            gamma_k = 1.0 / (cfg->tau_cent * _FS_AU);
+            gamma_k = 1.0 / (cfg->tau_cent * (1.0 / GDFT_AU_FS));
         c1[k] = exp(-0.5 * dt * gamma_k);
         c2[k] = sqrt(fmax(0.0, 1.0 - c1[k] * c1[k]));
     }
@@ -947,7 +944,7 @@ int gdft_rpmd_run(const gdft_job *job, const gdft_rpmd_cfg *cfg, double *cent_xy
         }
         const double k_vir = 0.5 * (double)dof / beta + 0.5 * vir_term / (double)P;
         const double k_prim = 0.5 * (double)(P * dof) / beta - spring_term / (double)P;
-        const double t_inst = (2.0 * ek_beads) / ((double)(P * dof) * _KB_HA * (double)P);
+        const double t_inst = (2.0 * ek_beads) / ((double)(P * dof) * GDFT_KB_HA * (double)P);
         sum_kvir += k_vir;
         sum_kprim += k_prim;
         sum_epot += ep_avg;
@@ -1382,7 +1379,7 @@ int gdft_mash_job_run(const gdft_job *job, int nstates, int init_state, int nste
         { gdft_arena_free(_am); return -1; }
     for (int a = 0; a < job->natm; a++) {
         const double m_amu = gdft_pg_mass(job->z[a]);
-        const double ma = (m_amu > 0.0 ? m_amu : 1.0) * _AMU_ME;
+        const double ma = (m_amu > 0.0 ? m_amu : 1.0) * GDFT_AMU_ME;
         mass[3 * a + 0] = mass[3 * a + 1] = mass[3 * a + 2] = ma;
     }
     gdft_mash_cfg cfg = { .dof = dof, .nstates = nstates, .init_state = init_state, .nsteps = nsteps,
@@ -1435,8 +1432,8 @@ int gdft_wtmetad_run(const gdft_wtmetad_cfg *cfg, gdft_opt_pes_fn pes_fn, void *
     const int nth = cfg->nthreads > 0 ? cfg->nthreads : 1;
     (void)nth;
     const double dt = cfg->dt;
-    const double kbt = _KB_HA * (cfg->temp_k > 1e-6 ? cfg->temp_k : 300.0);
-    const double kb_dt = _KB_HA * (cfg->delta_t_k > 1e-6 ? cfg->delta_t_k : 1200.0);
+    const double kbt = GDFT_KB_HA * (cfg->temp_k > 1e-6 ? cfg->temp_k : 300.0);
+    const double kb_dt = GDFT_KB_HA * (cfg->delta_t_k > 1e-6 ? cfg->delta_t_k : 1200.0);
     const double gamma_l = cfg->gamma_langevin > 0.0 ? cfg->gamma_langevin : 0.01;
     const double c_lan = exp(-gamma_l * dt);
     const double s_lan = sqrt(1.0 - c_lan * c_lan);
