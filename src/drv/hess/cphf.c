@@ -13,7 +13,7 @@
 #include "hess.h"
 
 /* trial vectors of one response build, and Krylov iterations before the solve gives up */
-enum { CPHF_BATCH = 64,
+enum { CPHF_BATCH = 128,
     CPHF_TK = 32,
     CPHF_MAXIT = 64,
     _CPHF_RES_SLOP = 10 };
@@ -92,10 +92,7 @@ static int cphf_init(cphf_t *c, const gdft_wfn *w, const gdft_job *job, const gd
     c->gaps = malloc((size_t)(c->dim + 1) * sizeof(double));
     c->left = malloc((size_t)(c->ns * c->batch * most * n) * sizeof(double));
     c->tmp = malloc((size_t)(3 * nn) * sizeof(double));
-    c->sym = malloc((size_t)(c->batch * (c->ns + 1) * nn) * sizeof(double));
-    c->coul = malloc((size_t)(c->batch * nn) * sizeof(double));
-    c->ex = malloc((size_t)(c->ns * c->batch * nn) * sizeof(double));
-    if (!c->gaps || !c->left || !c->tmp || !c->sym || !c->coul || !c->ex)
+    if (!c->gaps || !c->left || !c->tmp)
         return -1;
     const int want_sym = gdft_job_sym_ok(job, m->natm);
     if (want_sym) {
@@ -426,52 +423,63 @@ static int potential_ao(cphf_t *c, int64_t cnt, const double *const *rot, double
     const gdft_wfn *w = c->w;
     const int64_t n = c->n, nmo = c->nmo, nn = n * n;
     const int ns = c->ns, nth = c->job->nthreads;
+    int all_boa = w->dfb != NULL && w->df.mf.nfit > 0;
+    for (int s = 0; s < ns; s++)
+        if (c->no[s] > 0 && !c->b_oa[s])
+            all_boa = 0;
+    const int use_mo_j = !c->xc_only && !ao_out && !w->solv && all_boa;
+    const int has_lr = !c->xc_only && c->hyb_lr != 0.0 && w->df_lr.store != NULL;
+    const int has_k = !c->xc_only && ((c->hyb != 0.0 && w->dfb) || has_lr);
+    const int use_mo_k = !c->xc_only && !ao_out && c->hyb != 0.0 && all_boa;
+    const int has_ao_ex = has_k && (!use_mo_k || has_lr);
+    const int need_ao_sym = (!c->xc_only && !use_mo_j) || (ao_out && c->job->func->is_dft);
     for (int64_t first = 0; first < cnt; first += c->batch) {
         const int64_t len = cnt - first < c->batch ? cnt - first : c->batch;
-        double *lefts[2] = { NULL, NULL };
-        /* J of the density change of all sets; restricted sets stand for both spins */
-        const int has_lr = !c->xc_only && c->hyb_lr != 0.0 && w->df_lr.store != NULL;
-        const int has_k = !c->xc_only && (c->hyb != 0.0 || has_lr);
-        if (!c->xc_only || ao_out) {
-            memset(c->coul, 0, (size_t)(len * nn) * sizeof(double));
-            memset(c->sym, 0, (size_t)(len * (ns + 1) * nn) * sizeof(double));
+        const gdft_mark pm = gdft_arena_mark();
+        double *sym_buf = need_ao_sym ? gdft_take_zeros((size_t)(len * (ns + 1) * nn) * sizeof(double)) : NULL;
+        double *coul_buf = (!c->xc_only && !use_mo_j) ? gdft_take((size_t)(len * nn) * sizeof(double)) : NULL;
+        double *ex_buf = has_ao_ex ? gdft_take((size_t)(ns * len * nn) * sizeof(double)) : NULL;
+        if ((need_ao_sym && !sym_buf) || (!c->xc_only && !use_mo_j && !coul_buf) || (has_ao_ex && !ex_buf)) {
+            gdft_arena_free(pm);
+            return -1;
         }
-        double *sym_s = c->sym + len * nn;
+        double *sym_s = sym_buf ? sym_buf + len * nn : NULL;
+        double *lefts[2] = { NULL, NULL };
+        int64_t left_off = 0;
         for (int s = 0; s < ns; s++) {
             const int64_t o = c->no[s];
-            lefts[s] = c->left + s * c->batch * (o > c->no[0] ? o : c->no[0]) * n;
+            lefts[s] = c->left + left_off;
+            left_off += len * o * n;
             if (!o)
                 continue;
-            /* L^T = U C^T */
-            bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, len * o, n, nmo, 1.0, rot[s] + first * o * nmo, nmo, c->all[s], nmo,
-                0.0, lefts[s], n);
-            const int use_mo_k = !c->xc_only && !ao_out && c->hyb != 0.0 && c->b_oa[s] != NULL;
-            const int need_ao_ex = has_k && (!use_mo_k || has_lr);
-            const int need_sym = !c->xc_only || ao_out != NULL;
-            if (need_ao_ex) {
+            const double *rs = rot[s] + first * o * nmo;
+            bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, len * o, n, nmo, 1.0, rs, nmo, c->all[s], nmo, 0.0, lefts[s], n);
+            if (has_ao_ex) {
                 for (int64_t k = 0; k < len; k++)
                     for (int64_t r = 0; r < n; r++)
                         for (int64_t i = 0; i < o; i++)
                             c->right[s][(k * n + r) * o + i] = lefts[s][(k * o + i) * n + r];
             }
-            if (need_sym) {
+            if (need_ao_sym) {
                 const double both = ns == 1 ? 2.0 : 1.0;
                 for (int64_t k = 0; k < len; k++) {
                     bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, n, o, 1.0, c->occ[s], o, lefts[s] + k * o * n, n, 0.0,
                         c->tmp, n);
                     gdft_symz(n, c->tmp, 1.0, 1.0, 0, c->tmp + nn, nth);
                     for (int64_t e = 0; e < nn; e++) {
-                        const double v_sym = (double)c->tmp[nn + e];
-                        c->sym[k * nn + e] += both * v_sym;
+                        const double v_sym = c->tmp[nn + e];
+                        sym_buf[k * nn + e] += both * v_sym;
                         sym_s[(s * len + k) * nn + e] = v_sym;
                     }
                 }
             }
-            if (has_k && (!use_mo_k || has_lr)) {
-                double *exs = c->ex + s * c->batch * nn;
+            if (has_ao_ex) {
+                double *exs = ex_buf + s * len * nn;
                 if (c->hyb != 0.0 && !use_mo_k) {
-                    if (gdft_df_tk_store(bl, w->dfb, w->df.mf.nfit, n, c->occ[s], o, c->right[s], len, CPHF_TK, exs, nth))
+                    if (gdft_df_tk_store(bl, w->dfb, w->df.mf.nfit, n, c->occ[s], o, c->right[s], len, CPHF_TK, exs, nth)) {
+                        gdft_arena_free(pm);
                         return -1;
+                    }
                     for (int64_t e = 0; e < len * nn; e++)
                         exs[e] *= c->hyb;
                 } else {
@@ -482,18 +490,21 @@ static int potential_ao(cphf_t *c, int64_t cnt, const double *const *rot, double
                     double *ex_lr = gdft_take((size_t)(len * nn) * sizeof(double));
                     if (!ex_lr || gdft_df_tk_store(bl, w->df_lr.store, w->df_lr.mf.nfit, n, c->occ[s], o, c->right[s], len, CPHF_TK, ex_lr, nth)) {
                         gdft_arena_free(lrm);
+                        gdft_arena_free(pm);
                         return -1;
                     }
                     for (int64_t e = 0; e < len * nn; e++)
-                        exs[e] += (double)c->hyb_lr * ex_lr[e];
+                        exs[e] += c->hyb_lr * ex_lr[e];
                     gdft_arena_free(lrm);
                 }
             }
         }
-        if (!c->xc_only) {
-            gdft_df_coul_store(bl, w->dfb, &w->df.mf, n, w->df.pack, c->sym, len, NULL, c->coul, nth);
-            if (w->solv && gdft_solv_resp(w->solv, c->m, len, c->sym, c->coul, 0))
+        if (!c->xc_only && !use_mo_j) {
+            gdft_df_coul_store(bl, w->dfb, &w->df.mf, n, w->df.pack, sym_buf, len, NULL, coul_buf, nth);
+            if (w->solv && gdft_solv_resp(w->solv, c->m, len, sym_buf, coul_buf, 0)) {
+                gdft_arena_free(pm);
                 return -1;
+            }
         }
         if (c->job->func->is_dft) {
             const double *occ[2], *left[2];
@@ -504,15 +515,32 @@ static int potential_ao(cphf_t *c, int64_t cnt, const double *const *rot, double
             const gdft_grid *guse = c->use_coarse_xc ? &c->coarse_grid : c->grid;
             const double *muse = c->use_coarse_xc ? c->coarse_map : c->map;
             if (gdft_xc_resp(&c->m->xc_basis, &guse->xc_grid, bl, c->job->func->level, ns, occ, no, len, left,
-                    muse, nth, c->batch, xc))
+                    muse, nth, c->batch, xc)) {
+                gdft_arena_free(pm);
                 return -1;
+            }
+        }
+        double *cq = NULL;
+        if (use_mo_j) {
+            const int64_t nfit = w->df.mf.nfit;
+            cq = gdft_take_zeros((size_t)(len * nfit) * sizeof(double));
+            if (!cq) {
+                gdft_arena_free(pm);
+                return -1;
+            }
+            const double jfac = ns == 1 ? 4.0 : 2.0;
+            for (int s = 0; s < ns; s++) {
+                const int64_t o = c->no[s];
+                if (!o)
+                    continue;
+                bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, len, nfit, o * nmo, jfac, rot[s] + first * o * nmo, o * nmo,
+                    c->b_oa[s], o * nmo, 1.0, cq, nfit);
+            }
         }
         for (int s = 0; s < ns; s++) {
             const int64_t o = c->no[s];
             if (!o)
                 continue;
-            const int use_mo_k = !c->xc_only && !ao_out && c->hyb != 0.0 && c->b_oa[s] != NULL;
-            const int has_ao_ex = has_k && (!use_mo_k || has_lr);
             if (c->xc_only && !ao_out) {
                 double *dst = out[s] + first * o * nmo;
                 if (c->job->func->is_dft)
@@ -520,6 +548,20 @@ static int potential_ao(cphf_t *c, int64_t cnt, const double *const *rot, double
                         dst, nmo);
                 else
                     memset(dst, 0, (size_t)(len * o * nmo) * sizeof(double));
+                continue;
+            }
+            if (use_mo_j && !has_ao_ex) {
+                double *dst = out[s] + first * o * nmo;
+                const int64_t nfit = w->df.mf.nfit;
+                bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, len, o * nmo, nfit, 1.0, cq, nfit, c->b_oa[s], o * nmo, 0.0,
+                    dst, o * nmo);
+                if (c->job->func->is_dft)
+                    bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, len * o, nmo, n, 2.0, c->xc[s], n, c->all[s], nmo, 1.0,
+                        dst, nmo);
+                if (use_mo_k && cphf_ex_mo(c, s, len, rot[s] + first * o * nmo, lefts[s], dst)) {
+                    gdft_arena_free(pm);
+                    return -1;
+                }
                 continue;
             }
             const int sv_k = bl->get_threads ? bl->get_threads() : 0;
@@ -531,19 +573,27 @@ static int potential_ao(cphf_t *c, int64_t cnt, const double *const *rot, double
                 const gdft_mark km = gdft_arena_mark();
                 double *v = gdft_take((size_t)nn * sizeof(double));
                 double *half = gdft_take((size_t)(o * n) * sizeof(double));
-                const double *ex = c->ex + (s * c->batch + k) * nn, *j = c->coul + k * nn;
-                if (has_ao_ex)
+                if (!v || !half) {
+                    gdft_arena_free(km);
+                    continue;
+                }
+                const double *ex = has_ao_ex ? ex_buf + (s * len + k) * nn : NULL;
+                const double *j = use_mo_j ? NULL : coul_buf + k * nn;
+                if (has_ao_ex && j)
                     for (int64_t a = 0; a < n; a++)
                         for (int64_t b = 0; b < n; b++)
-                            v[a * n + b] = (double)(j[a * n + b] - (ex[a * n + b] + ex[b * n + a]));
+                            v[a * n + b] = j[a * n + b] - (ex[a * n + b] + ex[b * n + a]);
+                else if (has_ao_ex)
+                    for (int64_t a = 0; a < n; a++)
+                        for (int64_t b = 0; b < n; b++)
+                            v[a * n + b] = -(ex[a * n + b] + ex[b * n + a]);
                 else
                     for (int64_t e = 0; e < nn; e++)
-                        v[e] = (double)j[e];
+                        v[e] = j[e];
                 if (ao_out)
                     memcpy(ao_out + (s * cnt + first + k) * nn, v, (size_t)nn * sizeof(double));
                 bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, o, n, n, 1.0, c->occ[s], o, v, n, 0.0, half, n);
                 bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, o, nmo, n, 1.0, half, n, c->all[s], nmo, 0.0, dst, nmo);
-                /* the grid response of one-sided densities: twice it is the potential of the symmetric change */
                 if (c->job->func->is_dft)
                     bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, o, nmo, n, 2.0, c->xc[s] + k * o * n, n, c->all[s], nmo,
                         1.0, dst, nmo);
@@ -551,15 +601,24 @@ static int potential_ao(cphf_t *c, int64_t cnt, const double *const *rot, double
             }
             if (bl->set_threads && sv_k > 0)
                 bl->set_threads(sv_k);
-            if (use_mo_k && cphf_ex_mo(c, s, len, rot[s] + first * o * nmo, lefts[s], out[s] + first * o * nmo))
+            if (use_mo_j) {
+                const int64_t nfit = w->df.mf.nfit;
+                bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, len, o * nmo, nfit, 1.0, cq, nfit, c->b_oa[s], o * nmo, 1.0,
+                    out[s] + first * o * nmo, o * nmo);
+            }
+            if (use_mo_k && cphf_ex_mo(c, s, len, rot[s] + first * o * nmo, lefts[s], out[s] + first * o * nmo)) {
+                gdft_arena_free(pm);
                 return -1;
+            }
         }
         if (ao_out && c->job->func->is_dft) {
             const gdft_mark xam = gdft_arena_mark();
             double *xc_ao = gdft_take_zeros((size_t)(ns * len * nn) * sizeof(double));
-            if (!xc_ao)
+            if (!xc_ao) {
+                gdft_arena_free(pm);
                 return -1;
-            const double *xc_in = ns == 1 ? c->sym : sym_s;
+            }
+            const double *xc_in = ns == 1 ? sym_buf : sym_s;
             const gdft_grid *guse = c->use_coarse_xc ? &c->coarse_grid : c->grid;
             const double *muse = c->use_coarse_xc ? c->coarse_map : c->map;
             int xst = gdft_xc_resp_ao(&c->m->xc_basis, &guse->xc_grid, bl, c->job->func->level, ns, len,
@@ -569,13 +628,16 @@ static int potential_ao(cphf_t *c, int64_t cnt, const double *const *rot, double
                     double *dst = ao_out + (s * cnt + first) * nn;
                     const double *src = xc_ao + s * len * nn;
                     for (int64_t e = 0; e < len * nn; e++)
-                        dst[e] += (double)src[e];
+                        dst[e] += src[e];
                 }
             }
             gdft_arena_free(xam);
-            if (xst)
+            if (xst) {
+                gdft_arena_free(pm);
                 return -1;
+            }
         }
+        gdft_arena_free(pm);
     }
     return 0;
 }
@@ -775,7 +837,7 @@ static int solve(cphf_t *c, int64_t cnt, const double *rhs, double *sol, double 
         if (dc < 2) {
             for (int64_t j = 0; j < nact; j++)
                 memcpy(res_act + j * dim, res + act[j] * dim, (size_t)dim * sizeof(double));
-            const double dc_tol = dc == 0 ? fmax(c->err, 1e-3 * max_rel) : c->err;
+            const double dc_tol = dc == 0 ? fmax(c->err, 1e-5 * max_rel) : c->err;
             c->use_coarse_xc = 1;
             status = solve_krylov(c, nact, res_act, dx, dres, dc_tol, 1);
             c->use_coarse_xc = 0;
