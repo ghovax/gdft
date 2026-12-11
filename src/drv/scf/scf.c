@@ -1341,11 +1341,16 @@ static int scf_finish_conv(const gdft_mol *m, const gdft_job *job, const gdft_bl
 }
 
 
-enum { SCF_LBFGS_M = 8, SCF_FERMI_PAD = 24, SCF_FERMI_INNER = 6 };
+enum { SCF_LBFGS_M = 20, SCF_FERMI_MARGIN = 4 };
 static const double _SCF_SOSCF_H0_MIN = 0.05;
 static const double _SCF_SOSCF_TRUST_INIT = 0.15;
 static const double _SCF_SOSCF_TRUST_MAX = 0.35;
 static const double _SCF_SOSCF_TRUST_MIN = 1.0e-5;
+static const double _SCF_SOSCF_ARMIJO_C1 = 1.0e-4;
+static const double _SCF_SOSCF_OCC_FLOOR = 1.0e-4;
+static const double _SCF_SOSCF_Z_SCALE = 4.0;
+static const double _SCF_SOSCF_POLISH_TOL = 1.0e-5;
+static const double _SCF_FERMI_WIN = 16.0;
 
 typedef struct {
     int active;
@@ -1354,26 +1359,29 @@ typedef struct {
     int has_prev;
     int bad;
     int fermi_mode;
-    int fermi_inner;
-    int occ_ls;
     int64_t dim;
+    int64_t dim_k;
+    int64_t dim_z;
     int64_t n_lo[2];
     int64_t n_hi[2];
     double err_best;
+    double occ_err;
     double e_prev;
+    double e_try_prev;
+    double alpha;
+    double alpha_prev;
     double trust;
-    double occ_alpha;
-    double occ_alpha_prev;
-    double occ_da;
     double *g_cur;
     double *g_prev;
     double *h0;
     double *h0_prev;
+    double *dir;
     double *step;
     double *C_prev;
     double *f_occ;
     double *f_prev;
-    double *f_tgt;
+    double *z_occ;
+    double *z_prev;
     double *s_hist[SCF_LBFGS_M];
     double *y_hist[SCF_LBFGS_M];
     double rho[SCF_LBFGS_M];
@@ -1385,13 +1393,12 @@ static void scf_soscf_reset(scf_soscf_t *so) {
     so->hist = 0;
     so->has_prev = 0;
     so->bad = 0;
-    so->fermi_inner = 0;
-    so->occ_ls = 0;
-    so->occ_alpha = 1.0;
-    so->occ_alpha_prev = 1.0;
-    so->occ_da = 0.0;
     so->err_best = 1.0e30;
+    so->occ_err = 0.0;
     so->e_prev = 0.0;
+    so->e_try_prev = 0.0;
+    so->alpha = 1.0;
+    so->alpha_prev = 1.0;
     so->trust = _SCF_SOSCF_TRUST_INIT;
 }
 
@@ -1405,47 +1412,92 @@ static int64_t scf_soscf_spin_dim(int64_t nmo, int64_t n_lo, int64_t n_hi) {
     return d;
 }
 
-static int scf_soscf_alloc(scf_soscf_t *so, int ns, int64_t n, int64_t nmo, const int64_t nel[2], int fermi_mode) {
-    if (so->g_cur && so->fermi_mode == fermi_mode)
-        return 0;
-    int64_t dim = 0;
-    for (int s = 0; s < ns; s++) {
-        if (nel[s] <= 0 || nel[s] >= nmo) {
-            so->n_lo[s] = so->n_hi[s] = 0;
-            continue;
+static void scf_fermi_bounds(int64_t nmo, int64_t nel_s, double occ, double sigma,
+    const double *eps_s, const double *occ_s, int64_t *lo_out, int64_t *hi_out) {
+    int64_t lo = nel_s, hi = nel_s;
+    if (occ_s) {
+        for (int64_t k = 0; k < nmo; k++) {
+            if (occ_s[k] < occ - 1.0e-10 && k < lo)
+                lo = k;
+            if (occ_s[k] > 1.0e-10 && k + 1 > hi)
+                hi = k + 1;
         }
-        if (fermi_mode) {
-            so->n_lo[s] = nel[s] > SCF_FERMI_PAD ? nel[s] - SCF_FERMI_PAD : 0;
-            so->n_hi[s] = nel[s] + SCF_FERMI_PAD < nmo ? nel[s] + SCF_FERMI_PAD : nmo;
-        } else {
-            so->n_lo[s] = nel[s];
-            so->n_hi[s] = nel[s];
-        }
-        dim += scf_soscf_spin_dim(nmo, so->n_lo[s], so->n_hi[s]);
     }
+    if (eps_s && sigma > 0.0 && nel_s > 0 && nel_s < nmo) {
+        const double mu_est = 0.5 * (eps_s[nel_s - 1] + eps_s[nel_s]);
+        const double win = _SCF_FERMI_WIN * sigma;
+        for (int64_t k = 0; k < nmo; k++) {
+            if (fabs(eps_s[k] - mu_est) <= win) {
+                if (k < lo) lo = k;
+                if (k + 1 > hi) hi = k + 1;
+            }
+        }
+    }
+    lo = lo > SCF_FERMI_MARGIN ? lo - SCF_FERMI_MARGIN : 0;
+    hi = hi + SCF_FERMI_MARGIN < nmo ? hi + SCF_FERMI_MARGIN : nmo;
+    if (lo >= nel_s && nel_s > 0) lo = nel_s - 1;
+    if (hi <= nel_s && nel_s < nmo) hi = nel_s + 1;
+    *lo_out = lo;
+    *hi_out = hi;
+}
+
+static int scf_soscf_alloc(scf_soscf_t *so, int ns, int64_t n, int64_t nmo, const int64_t nel[2],
+    double occ, double sigma, const double *eps_d, const double *occ_vec, int fermi_mode) {
+    int64_t n_lo[2] = { 0, 0 }, n_hi[2] = { 0, 0 };
+    int64_t dim_k = 0, dim_z = 0;
+    for (int s = 0; s < ns; s++) {
+        if (nel[s] <= 0 || nel[s] >= nmo)
+            continue;
+        if (fermi_mode) {
+            scf_fermi_bounds(nmo, nel[s], occ, sigma,
+                eps_d ? eps_d + s * n : NULL, occ_vec ? occ_vec + s * nmo : NULL,
+                &n_lo[s], &n_hi[s]);
+            dim_z += n_hi[s] - n_lo[s];
+        } else {
+            n_lo[s] = nel[s];
+            n_hi[s] = nel[s];
+        }
+        dim_k += scf_soscf_spin_dim(nmo, n_lo[s], n_hi[s]);
+    }
+    const int64_t dim = dim_k + dim_z;
     if (dim <= 0)
         return -1;
-    const size_t nvec = (size_t)(5 + 2 * SCF_LBFGS_M) * (size_t)dim;
+    int fits = (so->g_cur && so->fermi_mode == fermi_mode);
+    for (int s = 0; fits && s < ns; s++)
+        if (n_lo[s] < so->n_lo[s] || n_hi[s] > so->n_hi[s])
+            fits = 0;
+    if (fits)
+        return 0;
+    const size_t nvec = (size_t)(6 + 2 * SCF_LBFGS_M) * (size_t)dim;
     const size_t nc = (size_t)(ns * n * nmo);
-    const size_t nf = (size_t)(3 * ns * nmo);
-    double *slab = gdft_take((nvec + nc + nf) * sizeof(double));
+    const size_t nf = (size_t)(2 * ns * nmo);
+    const size_t nz = (size_t)(2 * dim_z);
+    double *slab = gdft_take((nvec + nc + nf + nz) * sizeof(double));
     if (!slab)
         return -1;
     so->dim = dim;
+    so->dim_k = dim_k;
+    so->dim_z = dim_z;
     so->fermi_mode = fermi_mode;
+    so->n_lo[0] = n_lo[0];
+    so->n_lo[1] = n_lo[1];
+    so->n_hi[0] = n_hi[0];
+    so->n_hi[1] = n_hi[1];
     so->g_cur = slab;
     so->g_prev = slab + dim;
     so->h0 = slab + 2 * dim;
     so->h0_prev = slab + 3 * dim;
-    so->step = slab + 4 * dim;
+    so->dir = slab + 4 * dim;
+    so->step = slab + 5 * dim;
     for (int i = 0; i < SCF_LBFGS_M; i++) {
-        so->s_hist[i] = slab + (5 + 2 * i) * dim;
-        so->y_hist[i] = slab + (6 + 2 * i) * dim;
+        so->s_hist[i] = slab + (6 + 2 * i) * dim;
+        so->y_hist[i] = slab + (7 + 2 * i) * dim;
     }
     so->C_prev = slab + nvec;
     so->f_occ = so->C_prev + nc;
     so->f_prev = so->f_occ + (size_t)(ns * nmo);
-    so->f_tgt = so->f_prev + (size_t)(ns * nmo);
+    so->z_occ = dim_z > 0 ? so->f_prev + (size_t)(ns * nmo) : NULL;
+    so->z_prev = dim_z > 0 ? so->z_occ + (size_t)dim_z : NULL;
     return 0;
 }
 
@@ -1457,33 +1509,81 @@ static double scf_sdot(const double *restrict a, const double *restrict b, int64
     return s;
 }
 
-static void scf_clamp_step(double *st, int64_t d, double trust) {
-    double smax = 0.0, s2 = 0.0;
-    for (int64_t k = 0; k < d; k++) {
+static void scf_clamp_step(double *st, int64_t dim_k, int64_t dim_z, double trust) {
+    double smax_k = 0.0, s2_k = 0.0;
+    for (int64_t k = 0; k < dim_k; k++) {
         const double av = fabs(st[k]);
-        if (av > smax) smax = av;
-        s2 += st[k] * st[k];
+        if (av > smax_k) smax_k = av;
+        s2_k += st[k] * st[k];
     }
     double sc = 1.0;
-    if (smax > trust && smax > 0.0)
-        sc = fmin(sc, trust / smax);
-    const double snorm = sqrt(s2);
+    if (smax_k > trust && smax_k > 0.0)
+        sc = fmin(sc, trust / smax_k);
+    const double snorm_k = sqrt(s2_k);
     const double tr2 = 3.0 * trust;
-    if (snorm > tr2 && snorm > 0.0)
-        sc = fmin(sc, tr2 / snorm);
+    if (snorm_k > tr2 && snorm_k > 0.0)
+        sc = fmin(sc, tr2 / snorm_k);
+    if (dim_z > 0) {
+        double smax_z = 0.0;
+        for (int64_t k = 0; k < dim_z; k++) {
+            const double av = fabs(st[dim_k + k]);
+            if (av > smax_z) smax_z = av;
+        }
+        const double z_lim = _SCF_SOSCF_Z_SCALE * trust;
+        if (smax_z > z_lim && smax_z > 0.0)
+            sc = fmin(sc, z_lim / smax_z);
+    }
     if (sc < 1.0) {
+        const int64_t d = dim_k + dim_z;
 #pragma omp simd
         for (int64_t k = 0; k < d; k++)
             st[k] *= sc;
     }
 }
 
-/* Preconditioned L-BFGS orbital-rotation direction with smooth trust-region clamping. */
+/* Evaluate Fermi-Dirac occupations from dimensionless potentials z subject to exact electron count. */
+static void scf_fermi_z_occ(int64_t nmo, int64_t nel_s, int64_t n_lo, int64_t n_hi,
+    double occ, const double *z, double *f_s) {
+    for (int64_t k = 0; k < n_lo; k++)
+        f_s[k] = occ;
+    for (int64_t k = n_hi; k < nmo; k++)
+        f_s[k] = 0.0;
+    const int64_t na = n_hi - n_lo;
+    if (na <= 0)
+        return;
+    const double target = (double)(nel_s - n_lo);
+    double zmin = z[0], zmax = z[0];
+    for (int64_t j = 1; j < na; j++) {
+        if (z[j] < zmin) zmin = z[j];
+        if (z[j] > zmax) zmax = z[j];
+    }
+    double lo = zmin - 36.0, hi = zmax + 36.0;
+    for (int b = 0; b < 60; b++) {
+        const double mid = 0.5 * (lo + hi);
+        double ne = 0.0;
+        for (int64_t j = 0; j < na; j++) {
+            const double x = z[j] - mid;
+            ne += 1.0 / (1.0 + exp(x > 50.0 ? 50.0 : (x < -50.0 ? -50.0 : x)));
+        }
+        if (ne < target)
+            lo = mid;
+        else
+            hi = mid;
+    }
+    const double mu = 0.5 * (lo + hi);
+    for (int64_t j = 0; j < na; j++) {
+        const double x = z[j] - mu;
+        f_s[n_lo + j] = occ / (1.0 + exp(x > 50.0 ? 50.0 : (x < -50.0 ? -50.0 : x)));
+    }
+}
+
+/* Preconditioned coupled L-BFGS direction with smooth trust-region clamping. */
 static void scf_lbfgs_dir(scf_soscf_t *so) {
     const int64_t d = so->dim;
     const double *restrict g = so->g_cur;
     const double *restrict h0 = so->h0;
     double *restrict st = so->step;
+    double *restrict dr = so->dir;
     if (so->has_prev) {
         double sy = 0.0, yy = 0.0, ss = 0.0;
         for (int64_t i = 0; i < d; i++) {
@@ -1524,8 +1624,9 @@ static void scf_lbfgs_dir(scf_soscf_t *so) {
     if (!q || !r) {
         gdft_arena_free(mk);
         for (int64_t i = 0; i < d; i++)
-            st[i] = -g[i] / h0[i];
-        scf_clamp_step(st, d, so->trust);
+            dr[i] = -g[i] / h0[i];
+        scf_clamp_step(dr, so->dim_k, so->dim_z, so->trust);
+        memcpy(st, dr, (size_t)d * sizeof(double));
         return;
     }
     memcpy(q, g, (size_t)d * sizeof(double));
@@ -1549,7 +1650,7 @@ static void scf_lbfgs_dir(scf_soscf_t *so) {
             yhy += yl[k] * yl[k] / h0[k];
         }
         if (yhy > 0.0 && sy > 0.0)
-            gamma = fmin(fmax(sy / yhy, 5.0e-2), 20.0);
+            gamma = fmin(fmax(sy / yhy, 0.1), 2.5);
     }
 #pragma omp simd
     for (int64_t k = 0; k < d; k++)
@@ -1569,8 +1670,9 @@ static void scf_lbfgs_dir(scf_soscf_t *so) {
     }
 #pragma omp simd
     for (int64_t k = 0; k < d; k++)
-        st[k] = -r[k];
-    scf_clamp_step(st, d, so->trust);
+        dr[k] = -r[k];
+    scf_clamp_step(dr, so->dim_k, so->dim_z, so->trust);
+    memcpy(st, dr, (size_t)d * sizeof(double));
     gdft_arena_free(mk);
 }
 
@@ -1602,12 +1704,13 @@ static double scf_soscf_fermi_dens(const gdft_blas *bl, int ns, int64_t n, int64
     return ts_sum;
 }
 
-/* Apply unitary orbital rotation C_d = C_prev * exp(K) and rebuild density D_d from f_occ. */
+/* Apply coupled orbital rotation C = C_prev * exp(K) and occupation step z = z_prev + dz. */
 static int scf_soscf_apply(const gdft_blas *bl, int ns, int64_t n, int64_t nmo, int64_t nocc_max,
-    const int64_t nel[2], double occ, scf_soscf_t *so, double *C_d, double *D_d,
-    double *T1_d, double *M_d, double *A_d, int64_t *occ_idx, double *occ_wt_d, double *fac_d) {
+    const int64_t nel[2], double occ, double sigma, scf_soscf_t *so, double *C_d, double *D_d,
+    double *T1_d, double *M_d, double *A_d, int64_t *occ_idx, double *occ_wt_d, double *fac_d,
+    double *e_ent_io) {
     const int64_t nn = n * n;
-    int64_t off = 0;
+    int64_t off_k = 0, off_z = 0;
     for (int s = 0; s < ns; s++) {
         if (nel[s] <= 0 || nel[s] >= nmo)
             continue;
@@ -1616,7 +1719,7 @@ static int scf_soscf_apply(const gdft_blas *bl, int ns, int64_t n, int64_t nmo, 
         for (int64_t p = 0; p < n_hi; p++) {
             const int64_t q0 = (p + 1 > n_lo) ? (p + 1) : n_lo;
             for (int64_t q = q0; q < nmo; q++) {
-                const double kv = so->step[off++];
+                const double kv = so->step[off_k++];
                 M_d[q * nmo + p] = kv;
                 M_d[p * nmo + q] = -kv;
             }
@@ -1626,77 +1729,146 @@ static int scf_soscf_apply(const gdft_blas *bl, int ns, int64_t n, int64_t nmo, 
         bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, nmo, nmo, 1.0,
             so->C_prev + s * n * nmo, nmo, A_d, nmo, 0.0, T1_d, nmo);
         memcpy(C_d + s * nn, T1_d, (size_t)(n * nmo) * sizeof(double));
-        if (!so->fermi_mode)
+        if (so->fermi_mode) {
+            const int64_t na = n_hi - n_lo;
+            double *zs = so->z_occ + off_z;
+            const double *zp = so->z_prev + off_z;
+            const double *dz = so->step + so->dim_k + off_z;
+            for (int64_t j = 0; j < na; j++)
+                zs[j] = zp[j] + dz[j];
+            scf_fermi_z_occ(nmo, nel[s], n_lo, n_hi, occ, zs, so->f_occ + s * nmo);
+            off_z += na;
+        } else {
             gdft_scf_dens_d(bl, n, nmo, nel[s], C_d + s * nn, occ_idx, occ_wt_d, fac_d, D_d + s * nn);
+        }
     }
     if (so->fermi_mode)
-        (void)scf_soscf_fermi_dens(bl, ns, n, nmo, nocc_max, nel, occ, 0.0, C_d, so->f_occ,
+        *e_ent_io = scf_soscf_fermi_dens(bl, ns, n, nmo, nocc_max, nel, occ, sigma, C_d, so->f_occ,
             D_d, occ_idx, occ_wt_d, fac_d);
     return 0;
 }
 
-/* Parameter-free exact/Armijo quadratic free-energy line search for Fermi occupation update. */
-static int scf_soscf_occ_step(const gdft_blas *bl, int ns, int64_t n, int64_t nmo, int64_t nocc_max,
-    const int64_t nel[2], double occ, double sigma, double e_obj, const double *F_d, double *C_d,
-    double *D_d, double *T1_d, double *M_d, double *A_d, int64_t *occ_idx, double *occ_wt_d,
-    double *fac_d, scf_soscf_t *so, double *e_ent_io) {
+/* Assemble exact analytical Mermin free-energy gradient and diagonal Hessian for coupled (K, z). */
+static void scf_soscf_grad(const gdft_blas *bl, int ns, int64_t n, int64_t nmo, const int64_t nel[2],
+    double occ, double sigma, const double *F_d, const double *C_d, const double *occ_vec,
+    double *T1_d, double *M_d, scf_soscf_t *so) {
     const int64_t nn = n * n;
-    const gdft_mark fmk = gdft_arena_mark();
-    double *ev = gdft_take((size_t)nmo * sizeof(double));
-    if (!ev) {
-        gdft_arena_free(fmk);
-        return 0;
-    }
-    double f_diff = 0.0, da = 0.0;
-    const double inv_occ = 1.0 / occ;
+    int64_t off_k = 0, off_z = 0;
+    double occ_err = 0.0;
     for (int s = 0; s < ns; s++) {
         if (nel[s] <= 0 || nel[s] >= nmo)
             continue;
         bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, nmo, n, 1.0, F_d + s * nn, n, C_d + s * nn, nmo, 0.0, T1_d, nmo);
         bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, nmo, nmo, n, 1.0, C_d + s * nn, nmo, T1_d, nmo, 0.0, M_d, nmo);
-        if (gdft_eigh_cols(bl, nmo, M_d, ev, A_d) != 0)
-            continue;
-        double *ft = so->f_tgt + s * nmo;
-        double *fp = so->f_prev + s * nmo;
-        const double *fs = so->f_occ + s * nmo;
-        fermi_occ_vec_d(nmo, nel[s], occ, sigma, ev, ft, NULL);
-        for (int64_t k = 0; k < nmo; k++) {
-            double f_rot = 0.0;
-            for (int64_t j = 0; j < nmo; j++) {
-                const double a = A_d[j * nmo + k];
-                f_rot += a * a * fs[j];
+        const int64_t n_lo = so->n_lo[s], n_hi = so->n_hi[s];
+        const int64_t na = n_hi - n_lo;
+        double *fs = so->f_occ + s * nmo;
+        if (!so->has_prev) {
+            if (so->fermi_mode) {
+                double *zs = so->z_occ + off_z;
+                double sw_i = 0.0, smu_i = 0.0;
+                for (int64_t j = 0; j < na; j++) {
+                    const int64_t p = n_lo + j;
+                    const double u = occ_vec ? occ_vec[s * nmo + p] / occ : (p < nel[s] ? 1.0 : 0.0);
+                    if (u > 1.0e-9 && u < 1.0 - 1.0e-9) {
+                        const double zj = log((1.0 - u) / u);
+                        const double wj = occ * u * (1.0 - u);
+                        zs[j] = zj;
+                        sw_i += wj;
+                        smu_i += wj * (M_d[p * nmo + p] - sigma * zj);
+                    } else {
+                        zs[j] = 0.0;
+                    }
+                }
+                const double mu_ref = (sw_i > 1.0e-30) ? (smu_i / sw_i)
+                    : 0.5 * (M_d[(nel[s] - 1) * nmo + (nel[s] - 1)] + M_d[nel[s] * nmo + nel[s]]);
+                for (int64_t j = 0; j < na; j++) {
+                    const int64_t p = n_lo + j;
+                    const double u = occ_vec ? occ_vec[s * nmo + p] / occ : (p < nel[s] ? 1.0 : 0.0);
+                    if (!(u > 1.0e-9 && u < 1.0 - 1.0e-9))
+                        zs[j] = (M_d[p * nmo + p] - mu_ref) / sigma;
+                }
+                scf_fermi_z_occ(nmo, nel[s], n_lo, n_hi, occ, zs, fs);
+            } else {
+                for (int64_t k = 0; k < nmo; k++)
+                    fs[k] = (k < nel[s]) ? occ : 0.0;
             }
-            fp[k] = f_rot;
-            const double df = ft[k] - f_rot;
-            if (fabs(df) > f_diff) f_diff = fabs(df);
-            const double p = fmin(fmax(f_rot * inv_occ, 1.0e-14), 1.0 - 1.0e-14);
-            da += (ev[k] + sigma * log(p / (1.0 - p))) * df;
         }
-        bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, nmo, nmo, 1.0, C_d + s * nn, nmo, A_d, nmo, 0.0, T1_d, nmo);
-        memcpy(so->C_prev + s * n * nmo, T1_d, (size_t)(n * nmo) * sizeof(double));
+        const double h0_min = so->fermi_mode ? fmin(_SCF_SOSCF_H0_MIN, fmax(sigma, 1.0e-3)) : _SCF_SOSCF_H0_MIN;
+        for (int64_t p = 0; p < n_hi; p++) {
+            const double ep = M_d[p * nmo + p], fp = fs[p];
+            const int64_t q0 = (p + 1 > n_lo) ? (p + 1) : n_lo;
+            for (int64_t q = q0; q < nmo; q++) {
+                const double df = fp - fs[q];
+                if (fabs(df) > 1.0e-12) {
+                    const double gv = 2.0 * df * M_d[q * nmo + p];
+                    const double h_raw = df * (M_d[q * nmo + q] - ep);
+                    so->g_cur[off_k] = gv;
+                    so->h0[off_k] = 2.0 * fmax(h_raw, fmax(fabs(df), _SCF_SOSCF_OCC_FLOOR * occ) * h0_min);
+                } else {
+                    so->g_cur[off_k] = 0.0;
+                    so->h0[off_k] = 1.0;
+                }
+                off_k++;
+            }
+        }
+        if (so->fermi_mode && na > 0) {
+            const double *zs = so->z_occ + off_z;
+            double sum_w = 0.0, sum_wd = 0.0;
+            for (int64_t j = 0; j < na; j++) {
+                const int64_t p = n_lo + j;
+                const double u = fs[p] / occ;
+                const double wj = occ * u * (1.0 - u);
+                sum_w += wj;
+                sum_wd += wj * (M_d[p * nmo + p] - sigma * zs[j]);
+            }
+            const double d_bar = (sum_w > 1.0e-30) ? (sum_wd / sum_w) : 0.0;
+            for (int64_t j = 0; j < na; j++) {
+                const int64_t p = n_lo + j;
+                const double u = fs[p] / occ;
+                const double wj = occ * u * (1.0 - u);
+                const int64_t idx = so->dim_k + off_z + j;
+                const double delta = d_bar - (M_d[p * nmo + p] - sigma * zs[j]);
+                const int sat_lo = (u < 1.0e-7 && delta < 0.0);
+                const int sat_hi = (1.0 - u < 1.0e-7 && delta > 0.0);
+                if (wj > 1.0e-10 && !sat_lo && !sat_hi) {
+                    const double gz = wj * delta;
+                    so->g_cur[idx] = gz;
+                    so->h0[idx] = sigma * fmax(wj, _SCF_SOSCF_OCC_FLOOR * occ);
+                    if (fabs(gz) > occ_err)
+                        occ_err = fabs(gz);
+                } else {
+                    so->g_cur[idx] = 0.0;
+                    so->h0[idx] = 1.0;
+                }
+            }
+            off_z += na;
+        }
     }
-    gdft_arena_free(fmk);
-    if (f_diff <= 1.0e-7)
-        return 0;
-    const double a0 = fmin(1.0, 2.0 * so->occ_alpha_prev);
-    for (int s = 0; s < ns; s++)
-        memcpy(C_d + s * nn, so->C_prev + s * n * nmo, (size_t)(n * nmo) * sizeof(double));
-    for (int64_t k = 0; k < ns * nmo; k++)
-        so->f_occ[k] = (1.0 - a0) * so->f_prev[k] + a0 * so->f_tgt[k];
-    *e_ent_io = scf_soscf_fermi_dens(bl, ns, n, nmo, nocc_max, nel, occ, sigma, C_d, so->f_occ,
-        D_d, occ_idx, occ_wt_d, fac_d);
-    so->e_prev = e_obj;
-    so->occ_ls = 1;
-    so->occ_alpha = a0;
-    so->occ_da = da < 0.0 ? da : 0.0;
-    so->hist = 0;
-    so->has_prev = 0;
-    so->bad = 0;
-    so->fermi_inner = 0;
-    return 1;
+    so->occ_err = occ_err;
 }
 
-/* Advance SCF via unitary trust-region L-BFGS with exact backtracking and free-energy Fermi line search. */
+/* Compute exact cubic or quadratic Armijo backtracking step length on Mermin free energy A(alpha). */
+static double scf_soscf_interp(int bad, double a1, double a0, double e_prev, double e1, double e0, double gs) {
+    double a_new = 0.5 * a1;
+    if (bad >= 2 && fabs(a1 - a0) > 1.0e-12 && a0 > 0.0 && a1 > 0.0) {
+        const double f1 = e1 - e_prev - gs * a1;
+        const double f0 = e0 - e_prev - gs * a0;
+        const double inv = 1.0 / (a1 * a1 * a0 * a0 * (a1 - a0));
+        const double ca = (a0 * a0 * f1 - a1 * a1 * f0) * inv;
+        const double cb = (-a0 * a0 * a0 * f1 + a1 * a1 * a1 * f0) * inv;
+        const double disc = cb * cb - 3.0 * ca * gs;
+        if (fabs(ca) > 1.0e-18 && disc >= 0.0)
+            a_new = (-cb + sqrt(disc)) / (3.0 * ca);
+    } else {
+        const double denom = 2.0 * (e1 - e_prev - gs * a1);
+        if (gs < 0.0 && denom > 1.0e-15)
+            a_new = -gs * a1 * a1 / denom;
+    }
+    return fmin(fmax(a_new, 0.1 * a1), 0.5 * a1);
+}
+
+/* Advance SCF via coupled (K, z) trust-region L-BFGS on exact Mermin free energy A = E - T*S. */
 static int scf_soscf_step(const gdft_blas *bl, const gdft_job *job, int ns, int64_t n, int64_t nmo,
     int64_t nocc_max, const int64_t nel[2], double occ, double e_obj, const double *F_d, double *C_d,
     double *occ_vec, double *D_d, double *last_d, double *T1_d, double *M_d, double *A_d, int64_t *occ_idx,
@@ -1706,33 +1878,9 @@ static int scf_soscf_step(const gdft_blas *bl, const gdft_job *job, int ns, int6
     const double sigma = so->fermi_mode ? job->scf_fermi : 0.0;
     const double e_noise = fmax(1.0e-9, 1.0e-11 * fabs(e_obj));
     memcpy(last_d, D_d, (size_t)(ns * nn) * sizeof(double));
-    if (so->occ_ls) {
-        const double armijo = so->e_prev + 1.0e-4 * so->occ_alpha * so->occ_da + e_noise;
-        if (e_obj > armijo && so->bad < 5 && so->occ_alpha > 1.0e-3) {
-            so->bad++;
-            const double dA = e_obj - so->e_prev;
-            const double denom = 2.0 * (dA - so->occ_da * so->occ_alpha);
-            double a_new = (so->occ_da < 0.0 && denom > 1.0e-15)
-                ? (-so->occ_da * so->occ_alpha * so->occ_alpha / denom)
-                : (0.5 * so->occ_alpha);
-            a_new = fmin(fmax(a_new, 0.1 * so->occ_alpha), 0.5 * so->occ_alpha);
-            so->occ_alpha = a_new;
-            for (int s = 0; s < ns; s++) {
-                memcpy(C_d + s * nn, so->C_prev + s * n * nmo, (size_t)(n * nmo) * sizeof(double));
-                for (int64_t k = 0; k < nmo; k++)
-                    so->f_occ[s * nmo + k] = (1.0 - a_new) * so->f_prev[s * nmo + k] + a_new * so->f_tgt[s * nmo + k];
-            }
-            *e_ent_io = scf_soscf_fermi_dens(bl, ns, n, nmo, nocc_max, nel, occ, sigma, C_d, so->f_occ,
-                D_d, occ_idx, occ_wt_d, fac_d);
-            goto finish;
-        }
-        so->occ_alpha_prev = so->occ_alpha;
-        so->occ_ls = 0;
-        so->bad = 0;
-        so->has_prev = 0;
-        so->hist = 0;
-    }
-    if (so->has_prev && e_obj > so->e_prev + e_noise) {
+    const double gs = so->has_prev ? scf_sdot(so->g_prev, so->dir, so->dim) : 0.0;
+    const double armijo = so->e_prev + _SCF_SOSCF_ARMIJO_C1 * so->alpha * gs + e_noise;
+    if (so->has_prev && e_obj > armijo) {
         so->bad++;
         so->trust = fmax(_SCF_SOSCF_TRUST_MIN, 0.4 * so->trust);
         if (so->bad >= 6 || so->trust <= _SCF_SOSCF_TRUST_MIN) {
@@ -1753,93 +1901,54 @@ static int scf_soscf_step(const gdft_blas *bl, const gdft_job *job, int ns, int6
         if (so->bad == 5) {
             so->hist = 0;
             for (int64_t k = 0; k < so->dim; k++)
-                so->step[k] = -so->g_prev[k] / so->h0_prev[k];
-            scf_clamp_step(so->step, so->dim, so->trust);
+                so->dir[k] = -so->g_prev[k] / so->h0_prev[k];
+            scf_clamp_step(so->dir, so->dim_k, so->dim_z, so->trust);
+            so->alpha = 1.0;
+            so->alpha_prev = 1.0;
+            memcpy(so->step, so->dir, (size_t)so->dim * sizeof(double));
         } else {
-            const double dA = e_obj - so->e_prev;
-            const double gs = scf_sdot(so->g_prev, so->step, so->dim);
-            const double denom = 2.0 * (dA - gs);
-            double shrink = (gs < 0.0 && denom > 1.0e-15) ? (-gs / denom) : 0.4;
-            shrink = fmin(fmax(shrink, 0.15), 0.5);
+            const double a_new = scf_soscf_interp(so->bad, so->alpha, so->alpha_prev,
+                so->e_prev, e_obj, so->e_try_prev, gs);
+            so->e_try_prev = e_obj;
+            so->alpha_prev = so->alpha;
+            so->alpha = a_new;
 #pragma omp simd
             for (int64_t k = 0; k < so->dim; k++)
-                so->step[k] *= shrink;
+                so->step[k] = a_new * so->dir[k];
         }
-        if (scf_soscf_apply(bl, ns, n, nmo, nocc_max, nel, occ, so, C_d, D_d, T1_d, M_d, A_d,
-                occ_idx, occ_wt_d, fac_d) != 0) {
+        if (scf_soscf_apply(bl, ns, n, nmo, nocc_max, nel, occ, sigma, so, C_d, D_d, T1_d, M_d, A_d,
+                occ_idx, occ_wt_d, fac_d, e_ent_io) != 0) {
             scf_soscf_reset(so);
             scf_diis_reset(diis);
             return 0;
         }
     } else {
         if (so->has_prev) {
-            if (e_obj < so->e_prev)
+            if (so->bad == 0 && e_obj < so->e_prev)
                 so->trust = fmin(_SCF_SOSCF_TRUST_MAX, 1.5 * so->trust);
             so->bad = 0;
         }
-        int64_t off = 0;
-        double gmax = 0.0;
-        for (int s = 0; s < ns; s++) {
-            if (nel[s] <= 0 || nel[s] >= nmo)
-                continue;
-            bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, nmo, n, 1.0, F_d + s * nn, n, C_d + s * nn, nmo, 0.0, T1_d, nmo);
-            bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, nmo, nmo, n, 1.0, C_d + s * nn, nmo, T1_d, nmo, 0.0, M_d, nmo);
-            double *fs = so->f_occ + s * nmo;
-            if (!so->has_prev) {
-                if (so->fermi_mode && occ_vec)
-                    memcpy(fs, occ_vec + s * nmo, (size_t)nmo * sizeof(double));
-                else
-                    for (int64_t k = 0; k < nmo; k++)
-                        fs[k] = (k < nel[s]) ? occ : 0.0;
-            }
-            const int64_t n_lo = so->n_lo[s], n_hi = so->n_hi[s];
-            for (int64_t p = 0; p < n_hi; p++) {
-                const double ep = M_d[p * nmo + p], fp = fs[p];
-                const int64_t q0 = (p + 1 > n_lo) ? (p + 1) : n_lo;
-                for (int64_t q = q0; q < nmo; q++) {
-                    const double df = fp - fs[q];
-                    if (fabs(df) > 1.0e-10) {
-                        const double gv = 2.0 * df * M_d[q * nmo + p];
-                        so->g_cur[off] = gv;
-                        so->h0[off] = 2.0 * fabs(df) * fmax(M_d[q * nmo + q] - ep, _SCF_SOSCF_H0_MIN);
-                        if (fabs(gv) > gmax) gmax = fabs(gv);
-                    } else {
-                        so->g_cur[off] = 0.0;
-                        so->h0[off] = 1.0;
-                    }
-                    off++;
-                }
-            }
-        }
-        const int do_outer = so->fermi_mode && so->has_prev && gmax < 5.0e-3
-            && (so->fermi_inner >= SCF_FERMI_INNER || (so->fermi_inner >= 2 && gmax < 1.0e-5));
-        int outer_done = 0;
-        if (do_outer) {
-            outer_done = scf_soscf_occ_step(bl, ns, n, nmo, nocc_max, nel, occ, sigma, e_obj,
-                F_d, C_d, D_d, T1_d, M_d, A_d, occ_idx, occ_wt_d, fac_d, so, e_ent_io);
-            if (outer_done)
-                so->trust = gmax < 1.0e-3 ? fmin(so->trust, 0.05) : _SCF_SOSCF_TRUST_INIT;
-        }
-        if (!outer_done) {
-            scf_lbfgs_dir(so);
-            for (int s = 0; s < ns; s++)
-                memcpy(so->C_prev + s * n * nmo, C_d + s * nn, (size_t)(n * nmo) * sizeof(double));
-            memcpy(so->f_prev, so->f_occ, (size_t)(ns * nmo) * sizeof(double));
-            memcpy(so->g_prev, so->g_cur, (size_t)so->dim * sizeof(double));
-            memcpy(so->h0_prev, so->h0, (size_t)so->dim * sizeof(double));
-            so->e_prev = e_obj;
-            so->has_prev = 1;
-            if (so->fermi_mode)
-                so->fermi_inner++;
-            if (scf_soscf_apply(bl, ns, n, nmo, nocc_max, nel, occ, so, C_d, D_d, T1_d, M_d, A_d,
-                    occ_idx, occ_wt_d, fac_d) != 0) {
-                scf_soscf_reset(so);
-                scf_diis_reset(diis);
-                return 0;
-            }
+        scf_soscf_grad(bl, ns, n, nmo, nel, occ, sigma, F_d, C_d, occ_vec, T1_d, M_d, so);
+        scf_lbfgs_dir(so);
+        for (int s = 0; s < ns; s++)
+            memcpy(so->C_prev + s * n * nmo, C_d + s * nn, (size_t)(n * nmo) * sizeof(double));
+        memcpy(so->f_prev, so->f_occ, (size_t)(ns * nmo) * sizeof(double));
+        if (so->dim_z > 0)
+            memcpy(so->z_prev, so->z_occ, (size_t)so->dim_z * sizeof(double));
+        memcpy(so->g_prev, so->g_cur, (size_t)so->dim * sizeof(double));
+        memcpy(so->h0_prev, so->h0, (size_t)so->dim * sizeof(double));
+        so->e_prev = e_obj;
+        so->e_try_prev = e_obj;
+        so->alpha = 1.0;
+        so->alpha_prev = 1.0;
+        so->has_prev = 1;
+        if (scf_soscf_apply(bl, ns, n, nmo, nocc_max, nel, occ, sigma, so, C_d, D_d, T1_d, M_d, A_d,
+                occ_idx, occ_wt_d, fac_d, e_ent_io) != 0) {
+            scf_soscf_reset(so);
+            scf_diis_reset(diis);
+            return 0;
         }
     }
-finish: ;
     double moved = 0.0;
 #pragma omp simd reduction(+ : moved)
     for (int64_t i = 0; i < ns * nn; i++)
@@ -2251,7 +2360,8 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job_in, const gdft_mol *mp, const 
         if (!use_coarse)
             fine_iters++;
         const int can_conv = !use_coarse && (allow_two_grid ? fine_iters >= 2 : it >= (carried ? 1 : 2));
-        if (can_conv && fabs(e_tot - e_prev) < e_tol && max_err < dtol) {
+        const int occ_conv = !(soscf.active && soscf.fermi_mode && soscf.occ_err >= dtol);
+        if (can_conv && occ_conv && fabs(e_tot - e_prev) < e_tol && max_err < dtol) {
             status |= scf_finish_conv(&m, job, &bl, &fs, &soao, &jk, it, ns, rohf, n, nmo, nel, occ, used_damp,
                 used_fermi, exc_val, enuc, e_solv, H_d, S_d, X_d, SX_d, occ_vec, D_d, Dt_d, vxc_d, C_d, F_d, eps_d,
                 T1_d, T2_d, M_d, A_d, B_d, err_d, jk_d, &inc, &inc_k, &cosx_final, &e_tot);
@@ -2276,16 +2386,18 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job_in, const gdft_mol *mp, const 
             }
             const int fermi_mode = (job->scf_fermi > 0.0);
             if (!soscf.active && soscf.stall >= 3
-                && scf_soscf_alloc(&soscf, ns, n, nmo, nel, fermi_mode) == 0) {
+                && scf_soscf_alloc(&soscf, ns, n, nmo, nel, occ, job->scf_fermi, eps_d, occ_vec, fermi_mode) == 0) {
                 soscf.active = 1;
                 soscf.hist = 0;
                 soscf.has_prev = 0;
                 soscf.bad = 0;
+                soscf.occ_err = fermi_mode ? 1.0 : 0.0;
                 soscf.trust = _SCF_SOSCF_TRUST_INIT;
                 dyn_shift = 0.0;
             }
         }
-        if (soscf.active && max_err < 1.0e-5 && soscf.stall >= 4) {
+        const double polish_tol = _SCF_SOSCF_POLISH_TOL;
+        if (soscf.active && max_err < polish_tol && (!soscf.fermi_mode || soscf.occ_err < polish_tol) && soscf.stall >= 4) {
             scf_soscf_reset(&soscf);
             scf_diis_reset(&diis);
         }
