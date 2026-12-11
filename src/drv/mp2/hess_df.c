@@ -1,5 +1,6 @@
 #include "priv.h"
 #include "gdft/gdft_posthf.h"
+#include <stdatomic.h>
 
 static const int64_t _MP2_3C_TILE_BYTES = (int64_t)64 << 20;
 static const int64_t _MP2_COORD_BLK = 3;
@@ -49,8 +50,8 @@ static int mp2_hess_df_resp_low(const mp2_hess_ctx *restrict ctx, const gdft_dfi
             ci->opt_del(&opt_c);
         return -1;
     }
-    int alloc_err = 0;
-#pragma omp parallel num_threads(nth_r) reduction(| : alloc_err)
+    _Atomic int alloc_err = 0;
+#pragma omp parallel num_threads(nth_r)
     {
         const gdft_mark tmark = gdft_arena_mark();
         double *blk = gdft_take((size_t)blk_len * sizeof(double));
@@ -58,7 +59,7 @@ static int mp2_hess_df_resp_low(const mp2_hess_ctx *restrict ctx, const gdft_dfi
         double *loc_r = r_parts + (size_t)gdft_tid() * r_stride;
         const int thr_ok = (blk != NULL && work != NULL);
         if (!thr_ok)
-            alloc_err = 1;
+            atomic_store_explicit(&alloc_err, 1, memory_order_relaxed);
 #pragma omp for schedule(guided)
         for (int64_t ksh = m->nbas; ksh < d->nsh; ksh++) {
             if (!thr_ok)

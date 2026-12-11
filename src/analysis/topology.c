@@ -11,6 +11,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <string.h>
+#include <stdatomic.h>
 
 #define _TOPO_CF_R 2.8712340001881911
 #define _TOPO_CF_U 4.5577998723455971
@@ -401,10 +402,10 @@ int gdft_topo_eval(const gdft_job *job, const gdft_topo_cfg *cfg, int nspin, con
     const int prev_bt = blas->get_threads ? blas->get_threads() : 1;
     if (blas->set_threads)
         blas->set_threads(1);
-    int err = 0;
+    _Atomic int err = 0;
 
 #ifdef _OPENMP
-#pragma omp parallel for schedule(dynamic, 1) num_threads(nthr) reduction(| : err)
+#pragma omp parallel for schedule(dynamic, 1) num_threads(nthr)
 #endif
     for (int64_t blk = 0; blk < nblk; blk++) {
         const int tid = THREAD_ID();
@@ -425,7 +426,7 @@ int gdft_topo_eval(const gdft_job *job, const gdft_topo_cfg *cfg, int nspin, con
                 thr_sh + (size_t)tid * (size_t)nsh, thr_ao + (size_t)tid * (size_t)nao,
                 rho ? b_rho : NULL, need_g ? b_grad : NULL, need_h ? b_hess : NULL,
                 need_t ? b_tau : NULL) != 0) {
-            err = 1;
+            atomic_store_explicit(&err, 1, memory_order_relaxed);
             continue;
         }
         if (rho)
@@ -522,10 +523,10 @@ int gdft_topo_elf(const gdft_job *job, const gdft_topo_cfg *cfg_in, int nspin, c
     const int prev_bt = blas->get_threads ? blas->get_threads() : 1;
     if (blas->set_threads)
         blas->set_threads(1);
-    int err = 0;
+    _Atomic int err = 0;
 
 #ifdef _OPENMP
-#pragma omp parallel for schedule(dynamic, 1) num_threads(nthr) reduction(| : err)
+#pragma omp parallel for schedule(dynamic, 1) num_threads(nthr)
 #endif
     for (int64_t blk = 0; blk < nblk; blk++) {
         const int tid = THREAD_ID();
@@ -545,7 +546,7 @@ int gdft_topo_elf(const gdft_job *job, const gdft_topo_cfg *cfg_in, int nspin, c
             if (eval_batch(&m.xc_basis, blas, rad2, dm_s, pts_3xn, np, 1, 1,
                     thr_sh + (size_t)tid * (size_t)nsh, thr_ao + (size_t)tid * (size_t)nao,
                     b_rho, b_grad, NULL, b_tau) != 0) {
-                err = 1;
+                atomic_store_explicit(&err, 1, memory_order_relaxed);
                 continue;
             }
             for (int64_t p = 0; p < np; p++) {
@@ -574,7 +575,7 @@ int gdft_topo_elf(const gdft_job *job, const gdft_topo_cfg *cfg_in, int nspin, c
             int64_t *ao_t = thr_ao + (size_t)tid * (size_t)nao;
             if (eval_batch(&m.xc_basis, blas, rad2, dm_s, pts_3xn, np, 1, 1, sh_t, ao_t, ra, ga, NULL, ta) != 0 ||
                 eval_batch(&m.xc_basis, blas, rad2, dm_s + n2, pts_3xn, np, 1, 1, sh_t, ao_t, rb, gb, NULL, tb_spin) != 0) {
-                err = 1;
+                atomic_store_explicit(&err, 1, memory_order_relaxed);
                 continue;
             }
             for (int64_t p = 0; p < np; p++) {
@@ -656,10 +657,10 @@ int gdft_topo_nci(const gdft_job *job, const gdft_topo_cfg *cfg_in, int nspin, c
         blas->set_threads(1);
     const int need_h = (sign_l2_rho != NULL) ? 1 : 0;
     const int order = need_h ? 2 : 1;
-    int err = 0;
+    _Atomic int err = 0;
 
 #ifdef _OPENMP
-#pragma omp parallel for schedule(dynamic, 1) num_threads(nthr) reduction(| : err)
+#pragma omp parallel for schedule(dynamic, 1) num_threads(nthr)
 #endif
     for (int64_t blk = 0; blk < nblk; blk++) {
         const int tid = THREAD_ID();
@@ -678,7 +679,7 @@ int gdft_topo_nci(const gdft_job *job, const gdft_topo_cfg *cfg_in, int nspin, c
         if (eval_batch(&m.xc_basis, blas, rad2, dm_tot, pts_3xn, np, order, need_h,
                 thr_sh + (size_t)tid * (size_t)nsh, thr_ao + (size_t)tid * (size_t)nao,
                 b_rho, rdg ? b_grad : NULL, need_h ? b_hess : NULL, NULL) != 0) {
-            err = 1;
+            atomic_store_explicit(&err, 1, memory_order_relaxed);
             continue;
         }
         for (int64_t p = 0; p < np; p++) {
@@ -1442,9 +1443,9 @@ int gdft_topo_bader(const gdft_job *job, const gdft_topo_cfg *cfg_in, int nspin,
     const int prev_bt = blas->get_threads ? blas->get_threads() : 1;
     if (blas->set_threads)
         blas->set_threads(1);
-    int err = 0;
+    _Atomic int err = 0;
 
-    #pragma omp parallel for schedule(dynamic, 1) num_threads(nthr) reduction(| : err)
+    #pragma omp parallel for schedule(dynamic, 1) num_threads(nthr)
     for (int64_t blk = 0; blk < nblk; blk++) {
         const int tid = THREAD_ID();
         const int64_t p0 = blk * bs;
@@ -1460,7 +1461,7 @@ int gdft_topo_bader(const gdft_job *job, const gdft_topo_cfg *cfg_in, int nspin,
         }
         if (eval_batch_fac(&m.xc_basis, blas, sh_rad2, &fac, pts_3xn, np, 0,
                 sh_act, l_sub, t_buf, rho_all + p0, NULL) != 0) {
-            err = 1;
+            atomic_store_explicit(&err, 1, memory_order_relaxed);
             continue;
         }
         for (int64_t p = 0; p < np; p++) {
@@ -1493,7 +1494,7 @@ int gdft_topo_bader(const gdft_job *job, const gdft_topo_cfg *cfg_in, int nspin,
 
     for (int step = 0; step < cfg.ascent_max_steps && nact > 0 && !err; step++) {
         const int64_t nchk = (nact + bs - 1) / bs;
-        #pragma omp parallel for schedule(dynamic, 1) num_threads(nthr) reduction(| : err)
+        #pragma omp parallel for schedule(dynamic, 1) num_threads(nthr)
         for (int64_t c = 0; c < nchk; c++) {
             const int tid = THREAD_ID();
             const int64_t i0 = c * bs;
@@ -1503,7 +1504,7 @@ int gdft_topo_bader(const gdft_job *job, const gdft_topo_cfg *cfg_in, int nspin,
                     thr_dbuf + (size_t)tid * thr_d_stride, thr_ibuf + (size_t)tid * thr_i_stride,
                     thr_sh + (size_t)tid * (size_t)nsh, thr_lsub + (size_t)tid * thr_l_stride,
                     thr_tbuf + (size_t)tid * thr_t_stride) != 0)
-                err = 1;
+                atomic_store_explicit(&err, 1, memory_order_relaxed);
         }
         int64_t keep = 0;
         for (int64_t i = 0; i < nact; i++) {

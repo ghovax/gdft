@@ -11,6 +11,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <string.h>
+#include <stdatomic.h>
 
 #ifdef _OPENMP
 #include <omp.h>
@@ -1220,9 +1221,9 @@ int gdft_qmc_vmc(const gdft_job *job, const gdft_qmc_cfg *cfg_in, int n_up, int 
     int *w_acc = gdft_take((size_t)nw * sizeof(int));
     double *blk_e = gdft_take((size_t)nb * sizeof(double));
 
-    int err = 0;
+    _Atomic int err = 0;
 #ifdef _OPENMP
-#pragma omp parallel for schedule(static) num_threads(nthr) reduction(| : err)
+#pragma omp parallel for schedule(static) num_threads(nthr)
 #endif
     for (int w = 0; w < nw; w++) {
 #ifdef _OPENMP
@@ -1234,7 +1235,7 @@ int gdft_qmc_vmc(const gdft_job *job, const gdft_qmc_cfg *cfg_in, int n_up, int 
         double *pos = w_pos + (size_t)w * (size_t)(3 * ne);
         gdft_rng_seed_stream(&w_rng[w], ctx.cfg.seed, (uint64_t)w);
         if (init_walker_pos(&ctx, ws, &w_rng[w], pos) != 0) {
-            err = 1;
+            atomic_store_explicit(&err, 1, memory_order_relaxed);
             continue;
         }
         double eloc = 0.0;
@@ -1249,7 +1250,7 @@ int gdft_qmc_vmc(const gdft_job *job, const gdft_qmc_cfg *cfg_in, int n_up, int 
             double bsum = 0.0;
             for (int s = 0; s < ns_blk; s++) {
                 if (qmc_sweep(&ctx, ws, &w_rng[w], pos, ctx.cfg.vmc_step, 0, &eloc, &acc, NULL) != 0)
-                    err = 1;
+                    atomic_store_explicit(&err, 1, memory_order_relaxed);
                 bsum += eloc;
                 esum += eloc;
                 e2sum += eloc * eloc;
@@ -1448,9 +1449,9 @@ int gdft_qmc_jastrow_fit(const gdft_job *job, gdft_qmc_cfg *cfg_io, int n_up, in
     double *w_oe = gdft_take((size_t)(nw * 3) * sizeof(double));
     double *w_oo = gdft_take((size_t)(nw * 9) * sizeof(double));
 
-    int err = 0;
+    _Atomic int err = 0;
 #ifdef _OPENMP
-#pragma omp parallel for schedule(static) num_threads(nthr) reduction(| : err)
+#pragma omp parallel for schedule(static) num_threads(nthr)
 #endif
     for (int w = 0; w < nw; w++) {
 #ifdef _OPENMP
@@ -1460,13 +1461,13 @@ int gdft_qmc_jastrow_fit(const gdft_job *job, gdft_qmc_cfg *cfg_io, int n_up, in
 #endif
         gdft_rng_seed_stream(&w_rng[w], ctx.cfg.seed, (uint64_t)w);
         if (init_walker_pos(&ctx, &ws_arr[tid], &w_rng[w], w_pos + (size_t)w * (size_t)(3 * ne)) != 0)
-            err = 1;
+            atomic_store_explicit(&err, 1, memory_order_relaxed);
     }
 
     for (int it = 0; it < n_iter && !err; it++) {
         const int n_eq_s = (it == 0 && ctx.cfg.n_equil_blocks > 0) ? 2 * ns_blk : 0;
 #ifdef _OPENMP
-#pragma omp parallel for schedule(static) num_threads(nthr) reduction(| : err)
+#pragma omp parallel for schedule(static) num_threads(nthr)
 #endif
         for (int w = 0; w < nw; w++) {
 #ifdef _OPENMP
@@ -1479,13 +1480,13 @@ int gdft_qmc_jastrow_fit(const gdft_job *job, gdft_qmc_cfg *cfg_io, int n_up, in
             double eloc = 0.0;
             for (int s = 0; s < n_eq_s; s++) {
                 if (qmc_sweep(&ctx, ws, &w_rng[w], pos, ctx.cfg.vmc_step, 0, &eloc, NULL, NULL) != 0)
-                    err = 1;
+                    atomic_store_explicit(&err, 1, memory_order_relaxed);
             }
             double esum = 0.0, osum[3] = { 0.0, 0.0, 0.0 }, oesum[3] = { 0.0, 0.0, 0.0 };
             double oosum[9] = { 0.0 };
             for (int s = 0; s < ns_blk; s++) {
                 if (qmc_sweep(&ctx, ws, &w_rng[w], pos, ctx.cfg.vmc_step, 0, &eloc, NULL, NULL) != 0)
-                    err = 1;
+                    atomic_store_explicit(&err, 1, memory_order_relaxed);
                 double ov[3];
                 jastrow_derivs(&ctx, pos, ov);
                 esum += eloc;
@@ -1671,10 +1672,10 @@ int gdft_qmc_dmc(const gdft_job *job, const gdft_qmc_cfg *cfg_in, int n_up, int 
     gdft_rng_seed_stream(&master_rng, ctx.cfg.seed, 0ULL);
 
     gdft_blas_clamp_enter(ctx.bl);
-    int err = 0;
+    _Atomic int err = 0;
     const int n_chunks = (nw + bmax - 1) / bmax;
     const int eq_vmc = (n_eq > 0 ? n_eq : 4) * ns_blk;
-#pragma omp parallel for schedule(static) num_threads(nthr) reduction(| : err)
+#pragma omp parallel for schedule(static) num_threads(nthr)
     for (int ch = 0; ch < n_chunks; ch++) {
 #ifdef _OPENMP
         const int tid = omp_get_thread_num();
@@ -1691,23 +1692,23 @@ int gdft_qmc_dmc(const gdft_job *job, const gdft_qmc_cfg *cfg_in, int n_up, int 
             gdft_rng_seed_stream(&w_rng[w], ctx.cfg.seed, (uint64_t)(w + 1));
             if (init_walker_pos(&ctx, ws, &w_rng[w], pos) != 0
                 || wstate_init_one(&ctx, bws, pos, st_a + (size_t)w * st_stride) != 0) {
-                err = 1;
+                atomic_store_explicit(&err, 1, memory_order_relaxed);
             }
             weights[w] = 1.0;
         }
-        if (err)
+        if (atomic_load_explicit(&err, memory_order_relaxed))
             continue;
         for (int s = 0; s < eq_vmc; s++) {
             if (qmc_sweep_batch(&ctx, bws, nw_c, &w_rng[w0], pos_a + (size_t)w0 * (size_t)(3 * ne),
                 st_a + (size_t)w0 * st_stride, ctx.cfg.vmc_step, 0,
                 (s == eq_vmc - 1) ? &eloc_a[w0] : NULL, NULL, NULL) != 0) {
-                err = 1;
+                atomic_store_explicit(&err, 1, memory_order_relaxed);
                 break;
             }
             if (((s + 1) % _QMC_REINV_STRIDE) == 0) {
                 for (int k = 0; k < nw_c; k++) {
                     if (wstate_reinv_one(&ctx, bws, st_a + (size_t)(w0 + k) * st_stride) != 0)
-                        err = 1;
+                        atomic_store_explicit(&err, 1, memory_order_relaxed);
                 }
             }
         }
@@ -1730,7 +1731,7 @@ int gdft_qmc_dmc(const gdft_job *job, const gdft_qmc_cfg *cfg_in, int n_up, int 
         for (int s = 0; s < ns_blk && !err; s++) {
             step_idx++;
             const int do_reinv = ((step_idx % _QMC_REINV_STRIDE) == 0);
-#pragma omp parallel for schedule(static) num_threads(nthr) reduction(| : err)
+#pragma omp parallel for schedule(static) num_threads(nthr)
             for (int ch = 0; ch < n_chunks; ch++) {
 #ifdef _OPENMP
                 const int tid = omp_get_thread_num();
@@ -1742,7 +1743,7 @@ int gdft_qmc_dmc(const gdft_job *job, const gdft_qmc_cfg *cfg_in, int n_up, int 
                 qmc_bws *bws = &bws_arr[tid];
                 if (qmc_sweep_batch(&ctx, bws, nw_c, &w_rng[w0], pos_a + (size_t)w0 * (size_t)(3 * ne),
                     st_a + (size_t)w0 * st_stride, dt, 1, &eloc_b[w0], &w_acc[w0], &dt_eff_arr[w0]) != 0) {
-                    err = 1;
+                    atomic_store_explicit(&err, 1, memory_order_relaxed);
                     continue;
                 }
                 for (int k = 0; k < nw_c; k++) {
@@ -1754,7 +1755,7 @@ int gdft_qmc_dmc(const gdft_job *job, const gdft_qmc_cfg *cfg_in, int n_up, int 
                     weights[w] = exp(expo);
                     eloc_a[w] = eloc_b[w];
                     if (do_reinv && wstate_reinv_one(&ctx, bws, st_a + (size_t)w * st_stride) != 0)
-                        err = 1;
+                        atomic_store_explicit(&err, 1, memory_order_relaxed);
                 }
             }
             if (err)

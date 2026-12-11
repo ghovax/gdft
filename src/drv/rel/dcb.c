@@ -11,6 +11,7 @@
 #include <stdlib.h>
 #include <stdint.h>
 #include <string.h>
+#include <stdatomic.h>
 #include "cint.h"
 #include "cint_funcs.h"
 #if defined(__aarch64__) && defined(__ARM_NEON)
@@ -1288,9 +1289,9 @@ static int dcb_qcache_build_gb(dcb_intor_fn fn, void *opt, int is_lssl, int natm
     const int npair = nbas * nbas;
     dcb_qslab *slabs = (dcb_qslab *)calloc((size_t)nth, sizeof(dcb_qslab));
     if (!slabs) return -4;
-    int err = 0;
+    _Atomic int err = 0;
 
-#pragma omp parallel for schedule(dynamic, 1) num_threads(nth) reduction(|:err)
+#pragma omp parallel for schedule(dynamic, 1) num_threads(nth)
     for (int ij = 0; ij < npair; ij++) {
 #ifdef _OPENMP
         const int tid = omp_get_thread_num();
@@ -1313,7 +1314,7 @@ static int dcb_qcache_build_gb(dcb_intor_fn fn, void *opt, int is_lssl, int natm
             if (!fn(buf, NULL, shls, (int *)atm, natm, (int *)bas, nbas, (double *)env, opt, cache))
                 continue;
             if (dcb_qslab_push_nz(sl, ish, jsh, ksh, lsh, di, dj, sh_dim[ksh], sh_dim[lsh], buf, v_thr_sq) != 0)
-                err = 1;
+                atomic_store_explicit(&err, 1, memory_order_relaxed);
         }
     }
     if (err) { dcb_qslabs_destroy(slabs, nth); return -4; }

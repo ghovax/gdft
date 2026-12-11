@@ -1,6 +1,7 @@
 #include "priv.h"
 #include "../../../include/gdft/gdft_trc.h"
 #include "../../../include/gdft/gdft_parallel.h"
+#include <stdatomic.h>
 #ifdef _OPENMP
 #include <omp.h>
 #endif
@@ -2922,15 +2923,15 @@ static int uhf_df_build_blocks(const gdft_blas *bl, int nth, int64_t nfit, int64
     const int sv = (pthr > 1 && bl->get_threads) ? bl->get_threads() : 0;
     if (pthr > 1 && bl->set_threads) bl->set_threads(1);
     const int is_pk = gdft_df_store_is_pk(dfb);
-    int fail = 0;
-#pragma omp parallel num_threads(pthr) reduction(|:fail)
+    _Atomic int fail = 0;
+#pragma omp parallel num_threads(pthr)
     {
         const gdft_mark tm = gdft_arena_mark();
         double *tmp = gdft_take((size_t)(m * n) * sizeof(double));
         double *bmm = gdft_take((size_t)(m * m) * sizeof(double));
         double *bfull = is_pk ? gdft_take((size_t)(n * n) * sizeof(double)) : NULL;
         const int ok = (tmp != NULL && bmm != NULL && (!is_pk || bfull != NULL));
-        if (!ok) fail = 1;
+        if (!ok) atomic_store_explicit(&fail, 1, memory_order_relaxed);
 #pragma omp for schedule(static)
         for (int64_t p = 0; p < nfit; p++) {
             if (!ok) continue;

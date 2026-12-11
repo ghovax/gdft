@@ -11,6 +11,7 @@
 #include "../../../include/gdft/gdft_pg.h"
 #include "gdft_arena.h"
 #include "hess.h"
+#include <stdatomic.h>
 
 /* trial vectors of one response build, and Krylov iterations before the solve gives up */
 enum { CPHF_BATCH = 128,
@@ -216,14 +217,14 @@ static int cphf_init(cphf_t *c, const gdft_wfn *w, const gdft_job *job, const gd
                 if (bl->set_threads)
                     bl->set_threads(1);
                 const int64_t qb = 8;
-                int oom = 0;
-#pragma omp parallel num_threads(nth) reduction(| : oom)
+                _Atomic int oom = 0;
+#pragma omp parallel num_threads(nth)
                 {
                     const gdft_mark pm = gdft_arena_mark();
                     double *half = gdft_take((size_t)(qb * n * o) * sizeof(double));
                     double *bfull = gdft_df_store_is_pk(w->dfb) ? gdft_take_zeros((size_t)nn * sizeof(double)) : NULL;
                     const int bad = !half || (gdft_df_store_is_pk(w->dfb) && !bfull);
-                    if (bad) oom = 1;
+                    if (bad) atomic_store_explicit(&oom, 1, memory_order_relaxed);
 #pragma omp for schedule(static)
                     for (int64_t q0 = 0; q0 < nfit; q0 += qb) {
                         if (bad) continue;

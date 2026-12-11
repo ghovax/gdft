@@ -9,6 +9,7 @@
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
+#include <stdatomic.h>
 #if defined(__aarch64__) && defined(__ARM_NEON)
 #include <arm_neon.h>
 #elif defined(__AVX2__) && defined(__FMA__)
@@ -3110,14 +3111,14 @@ int gdft_pw_run(const gdft_pw_cfg *cfg, gdft_pw_res *out) {
             const int k_nth = k_nth_raw > 0 ? k_nth_raw : 1;
             const int inner_nth = (k_nth > 0 && nth > k_nth) ? (nth / k_nth) : 1;
             if (k_nth > 1) gdft_blas_clamp_enter(bl);
-            int diag_err = 0;
+            _Atomic int diag_err = 0;
 #ifdef _OPENMP
-#pragma omp parallel for schedule(dynamic, 1) num_threads(k_nth) reduction(|:diag_err)
+#pragma omp parallel for schedule(dynamic, 1) num_threads(k_nth)
 #endif
             for (int ik = 0; ik < nk; ik++) {
                 if (pw_davidson_k(bl, &kbas[ik], &nl, nb, inner_nth, v_eff_r, psi_k[ik],
                         out->eigvals + (size_t)ik * nb, dav_tol) != 0)
-                    diag_err = 1;
+                    atomic_store_explicit(&diag_err, 1, memory_order_relaxed);
             }
             if (k_nth > 1) gdft_blas_clamp_leave(bl);
             if (diag_err) {

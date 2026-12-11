@@ -13,6 +13,7 @@ static const double _ADMP_MU_E = 180.0;
 #include "../../../include/gdft/gdft_spec_nqd.h"
 #include "gdft_arena.h"
 #include "gdft_linalg.h"
+#include <stdatomic.h>
 
 static const double _AMU_ME = 1822.888486209;
 static const double _FS_AU = 41.341373335;
@@ -758,11 +759,11 @@ static int rpmd_eval_beads(const gdft_job *job, const gdft_rpmd_cfg *cfg, int P,
     }
     const int n_teams = P < tot_thr ? P : tot_thr;
     (void)n_teams;
-    int fail = 0;
-#pragma omp parallel for schedule(dynamic, 1) num_threads(n_teams) reduction(| : fail)
+    _Atomic int fail = 0;
+#pragma omp parallel for schedule(dynamic, 1) num_threads(n_teams)
     for (int j = 0; j < P; j++) {
         if (cfg->pes(natm, job->z, q + (size_t)j * (size_t)dof, &ep[j], g + (size_t)j * (size_t)dof, cfg->pes_ctx) != 0)
-            fail = 1;
+            atomic_store_explicit(&fail, 1, memory_order_relaxed);
     }
     { gdft_arena_free(_am); return fail ? -1 : 0; }
 }
@@ -1648,13 +1649,13 @@ int gdft_rpc_force_eval(gdft_rpc_pes_fn dft_fn, void *dft_ctx, gdft_rpc_pes_fn r
     /* Evaluate fast reference potential on all P beads in parallel */
     double *e_ref_p = gdft_take_zeros((size_t)P * sizeof(double));
     double *g_ref_p = gdft_take_zeros((size_t)P * (size_t)dof * sizeof(double));
-    int err = 0;
+    _Atomic int err = 0;
 #ifdef _OPENMP
-#pragma omp parallel for schedule(static) num_threads(nth) reduction(| : err) if (P > 1 && nth > 1)
+#pragma omp parallel for schedule(static) num_threads(nth)
 #endif
     for (int k = 0; k < P; k++) {
         if (ref_fn(rpc->natm, rpc->q_beads + (size_t)k * dof, &e_ref_p[k], g_ref_p + (size_t)k * dof, ref_ctx) != 0)
-            err = 1;
+            atomic_store_explicit(&err, 1, memory_order_relaxed);
     }
     if (err) { gdft_arena_free(am); return -1; }
 
@@ -1673,7 +1674,7 @@ int gdft_rpc_force_eval(gdft_rpc_pes_fn dft_fn, void *dft_ctx, gdft_rpc_pes_fn r
     double *de_c = gdft_take_zeros((size_t)Pp * sizeof(double));
     double *dg_c = gdft_take_zeros((size_t)Pp * (size_t)dof * sizeof(double));
 #ifdef _OPENMP
-#pragma omp parallel for schedule(static) num_threads(nth) reduction(| : err) if (Pp > 1 && nth > 1)
+#pragma omp parallel for schedule(static) num_threads(nth)
 #endif
     for (int j = 0; j < Pp; j++) {
         const gdft_mark tm = gdft_arena_mark();
@@ -1682,7 +1683,7 @@ int gdft_rpc_force_eval(gdft_rpc_pes_fn dft_fn, void *dft_ctx, gdft_rpc_pes_fn r
         double *g_r = gdft_take((size_t)dof * sizeof(double));
         const double *qj = q_c + (size_t)j * dof;
         if (dft_fn(rpc->natm, qj, &e_d, g_d, dft_ctx) != 0 || ref_fn(rpc->natm, qj, &e_r, g_r, ref_ctx) != 0) {
-            err = 1;
+            atomic_store_explicit(&err, 1, memory_order_relaxed);
         } else {
             de_c[j] = e_d - e_r;
             double *dgj = dg_c + (size_t)j * dof;

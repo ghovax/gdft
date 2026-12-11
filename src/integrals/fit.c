@@ -282,13 +282,13 @@ int gdft_df_ortho_chol(const gdft_blas *blas, const gdft_metfac *mf, double *raw
     const int saved = blas->get_threads ? blas->get_threads() : 0;
     if (blas->set_threads)
         blas->set_threads(1);
-    int oom = 0;
-#pragma omp parallel num_threads(pthr) reduction(| : oom)
+    _Atomic int oom = 0;
+#pragma omp parallel num_threads(pthr)
     {
         const gdft_mark tmk = gdft_arena_mark();
         double *tile = gdft_take((size_t)(naux * _OR_CT) * sizeof(double));
         if (!tile)
-            oom = 1;
+            atomic_store_explicit(&oom, 1, memory_order_relaxed);
 #pragma omp for schedule(dynamic, 1)
         for (int64_t c = 0; c < nc; c++) {
             if (!tile)

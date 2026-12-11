@@ -8,6 +8,7 @@
 #include "gdft_trc.h"
 #include <math.h>
 #include <string.h>
+#include <stdatomic.h>
 #ifdef _OPENMP
 #include <omp.h>
 #endif
@@ -601,7 +602,8 @@ int gdft_ncmag_scf(const gdft_blas *blas, const gdft_ncmag_cfg *cfg, int nk, int
     memcpy(m_out, m_init, 3 * (size_t)n_orb * sizeof(double));
     ncmag_pack_state(n_orb, n_out, m_out, x_cur);
 
-    int converged = 0, n_iter = 0, n_hist = 0, h_head = 0, diag_err = 0;
+    int converged = 0, n_iter = 0, n_hist = 0, h_head = 0;
+    _Atomic int diag_err = 0;
     double mu = 0.0, e_band = 0.0, e_ent = 0.0, resid = 0.0;
 
     for (int it = 0; it < c.max_iter; it++) {
@@ -617,7 +619,7 @@ int gdft_ncmag_scf(const gdft_blas *blas, const gdft_ncmag_cfg *cfg, int nk, int
         diag_err = 0;
         const int prev_blas = ncmag_blas_clamp(blas, nthr);
 #ifdef _OPENMP
-#pragma omp parallel for schedule(static) num_threads(nthr) reduction(| : diag_err)
+#pragma omp parallel for schedule(static) num_threads(nthr)
 #endif
         for (int ik = 0; ik < nk; ik++) {
             double *hk = h_buf + 2 * (size_t)ik * n2;
@@ -626,7 +628,7 @@ int gdft_ncmag_scf(const gdft_blas *blas, const gdft_ncmag_cfg *cfg, int nk, int
             if (gdft_zheev_z(blas, (int64_t)ns, hk, evals + (size_t)ik * (size_t)ns,
                     evecs + 2 * (size_t)ik * n2, 1)
                 != 0)
-                diag_err = 1;
+                atomic_store_explicit(&diag_err, 1, memory_order_relaxed);
         }
         ncmag_blas_restore(blas, prev_blas);
         if (diag_err) {
@@ -838,10 +840,10 @@ int gdft_ncmag_spiral(const gdft_blas *blas, const gdft_ncmag_cfg *cfg,
             b_vec[3 * a + 1] = ba * e_dir[3 * a + 1];
             b_vec[3 * a + 2] = ba * e_dir[3 * a + 2];
         }
-        int diag_err = 0;
+        _Atomic int diag_err = 0;
         const int prev_blas = ncmag_blas_clamp(blas, nthr);
 #ifdef _OPENMP
-#pragma omp parallel for schedule(static) num_threads(nthr) reduction(| : diag_err)
+#pragma omp parallel for schedule(static) num_threads(nthr)
 #endif
         for (int ik = 0; ik < nk; ik++) {
             double *hk = h_buf + 2 * (size_t)ik * n2;
@@ -849,7 +851,7 @@ int gdft_ncmag_spiral(const gdft_blas *blas, const gdft_ncmag_cfg *cfg,
                 h_dn_k + 2 * (size_t)ik * nn, v_n, b_vec, hk);
             double *vk = evecs ? (evecs + 2 * (size_t)ik * n2) : NULL;
             if (gdft_zheev_z(blas, (int64_t)ns, hk, evals + (size_t)ik * (size_t)ns, vk, 1) != 0)
-                diag_err = 1;
+                atomic_store_explicit(&diag_err, 1, memory_order_relaxed);
         }
         ncmag_blas_restore(blas, prev_blas);
         if (diag_err) {
@@ -958,17 +960,17 @@ static int ncmag_mae_eval_dir(const gdft_blas *blas, const gdft_ncmag_cfg *c, in
         b_vec[3 * a + 1] = b_mag[a] * u[1];
         b_vec[3 * a + 2] = b_mag[a] * u[2];
     }
-    int diag_err = 0;
+    _Atomic int diag_err = 0;
     const int prev_blas = ncmag_blas_clamp(blas, nthr);
 #ifdef _OPENMP
-#pragma omp parallel for schedule(static) num_threads(nthr) reduction(| : diag_err)
+#pragma omp parallel for schedule(static) num_threads(nthr)
 #endif
     for (int ik = 0; ik < nk; ik++) {
         double *hk = h_buf + 2 * (size_t)ik * n2;
         ncmag_build_h_eff(n_orb, h0_k + 2 * (size_t)ik * nn,
             h_soc_k ? (h_soc_k + 2 * (size_t)ik * n2) : NULL, v_n, b_vec, hk);
         if (gdft_zheev_z(blas, (int64_t)ns, hk, evals + (size_t)ik * (size_t)ns, NULL, 1) != 0)
-            diag_err = 1;
+            atomic_store_explicit(&diag_err, 1, memory_order_relaxed);
     }
     ncmag_blas_restore(blas, prev_blas);
     if (diag_err) {
@@ -1289,16 +1291,16 @@ int gdft_ncmag_lkag(const gdft_blas *blas, const gdft_ncmag_cfg *cfg, int nk, in
     }
     memset(j_acc, 0, 9 * (size_t)n_pairs * sizeof(double));
 
-    int diag_err = 0;
+    _Atomic int diag_err = 0;
     const int prev_blas = ncmag_blas_clamp(blas, nthr);
 #ifdef _OPENMP
-#pragma omp parallel for schedule(static) num_threads(nthr) reduction(| : diag_err)
+#pragma omp parallel for schedule(static) num_threads(nthr)
 #endif
     for (int ik = 0; ik < nk; ik++) {
         if (gdft_zheev_z(blas, (int64_t)ns, h_spinor_k + 2 * (size_t)ik * n2,
                 evals + (size_t)ik * (size_t)ns, evecs + 2 * (size_t)ik * n2, 1)
             != 0)
-            diag_err = 1;
+            atomic_store_explicit(&diag_err, 1, memory_order_relaxed);
     }
     ncmag_blas_restore(blas, prev_blas);
     if (diag_err) {

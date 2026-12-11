@@ -8,6 +8,7 @@
 #include "gdft_shells.h"
 #include <math.h>
 #include <string.h>
+#include <stdatomic.h>
 
 static const double _CC_GRAD_TOL = 1e-11;
 
@@ -98,8 +99,8 @@ static int cc_grad_stream_ypq(const gdft_wfn *w, const gdft_blas *bl, int nth, i
     const int sv = (pthr > 1 && bl->get_threads) ? bl->get_threads() : 0;
     if (pthr > 1 && bl->set_threads) bl->set_threads(1);
     const int is_pk = gdft_df_store_is_pk(w->dfb);
-    int fail = 0;
-#pragma omp parallel num_threads(pthr) reduction(|:fail)
+    _Atomic int fail = 0;
+#pragma omp parallel num_threads(pthr)
     {
         const gdft_mark tm = gdft_arena_mark();
         double *tmp = gdft_take((size_t)(nmo * n) * sizeof(double));
@@ -107,7 +108,7 @@ static int cc_grad_stream_ypq(const gdft_wfn *w, const gdft_blas *bl, int nth, i
         double *bfull = is_pk ? gdft_take((size_t)nn * sizeof(double)) : NULL;
         double *yl = y_all + (size_t)gdft_tid() * (size_t)(nmo * nact);
         const int ok = (tmp != NULL && bp_mo != NULL && (!is_pk || bfull != NULL));
-        if (!ok) fail = 1;
+        if (!ok) atomic_store_explicit(&fail, 1, memory_order_relaxed);
 #pragma omp for schedule(static)
         for (int64_t P = 0; P < nfit; P++) {
             if (!ok) continue;
@@ -144,17 +145,17 @@ static int cc_grad_finish_3c(const gdft_wfn *w, const gdft_job *job, const gdft_
     if (!wts_fit || !c_act || !d_in || !c_out) { gdft_arena_free(am3); return -1; }
     for (int64_t mu = 0; mu < n; mu++)
         memcpy(c_act + mu * nact, w->C_f + mu * nmo + core, (size_t)nact * sizeof(double));
-    int fail = 0;
+    _Atomic int fail = 0;
     {
         const int sv = (pthr > 1 && bl->get_threads) ? bl->get_threads() : 0;
         if (pthr > 1 && bl->set_threads) bl->set_threads(1);
-#pragma omp parallel num_threads(pthr) reduction(|:fail)
+#pragma omp parallel num_threads(pthr)
         {
             const gdft_mark tm = gdft_arena_mark();
             double *gn = gdft_take((size_t)(nact * n) * sizeof(double));
             double *ao = gdft_take((size_t)nn * sizeof(double));
             const int ok = (gn != NULL && ao != NULL);
-            if (!ok) fail = 1;
+            if (!ok) atomic_store_explicit(&fail, 1, memory_order_relaxed);
 #pragma omp for schedule(static)
             for (int64_t P = 0; P < nfit; P++) {
                 if (!ok) continue;
@@ -183,13 +184,13 @@ static int cc_grad_finish_3c(const gdft_wfn *w, const gdft_job *job, const gdft_
         const int sv = (pthr > 1 && bl->get_threads) ? bl->get_threads() : 0;
         if (pthr > 1 && bl->set_threads) bl->set_threads(1);
         const int is_pk = gdft_df_store_is_pk(w->dfb);
-#pragma omp parallel num_threads(pthr) reduction(|:fail)
+#pragma omp parallel num_threads(pthr)
         {
             const gdft_mark tm = gdft_arena_mark();
             double *ao = gdft_take((size_t)nn * sizeof(double));
             double *bfull = is_pk ? gdft_take((size_t)nn * sizeof(double)) : NULL;
             const int ok = (ao != NULL && (!is_pk || bfull != NULL));
-            if (!ok) fail = 1;
+            if (!ok) atomic_store_explicit(&fail, 1, memory_order_relaxed);
 #pragma omp for schedule(static)
             for (int64_t P = 0; P < nfit; P++) {
                 if (!ok) continue;
@@ -429,13 +430,13 @@ static int cc_grad_df_ppl_l2(const gdft_blas *bl, int nth, int64_t nfit, int64_t
     const int pthr = (nth > 1 && (bl->set_threads || gdft_blas_single_thr())) ? nth : 1;
     const int sv = (pthr > 1 && bl->get_threads) ? bl->get_threads() : 0;
     if (pthr > 1 && bl->set_threads) bl->set_threads(1);
-    int fail = 0;
-#pragma omp parallel num_threads(pthr) reduction(|:fail)
+    _Atomic int fail = 0;
+#pragma omp parallel num_threads(pthr)
     {
         const gdft_mark tm = gdft_arena_mark();
         double *tmp_p = gdft_take((size_t)ov2 * sizeof(double));
         const int ok = (tmp_p != NULL);
-        if (!ok) fail = 1;
+        if (!ok) atomic_store_explicit(&fail, 1, memory_order_relaxed);
 #pragma omp for schedule(static)
         for (int64_t i = 0; i < o; i++) {
             if (!ok) continue;
@@ -1024,20 +1025,20 @@ static int cc_grad_ex_pdm2_vv(const cc_grad_ex_ctx *c, const double *pvOOv, cons
         /* dvvvv via OpenMP-parallel 3-index BLAS-3 (zero v^4) and dovvv */
         double *l2t1_v = gdft_take((size_t)(o * v2) * sizeof(double));
         if (!l2t1_v) { gdft_arena_free(vvm); return -1; }
-        int vv_fail = 0;
+        _Atomic int vv_fail = 0;
         {
             const int nth_v = (job->nthreads > 1 && (bl->set_threads || gdft_blas_single_thr())) ? job->nthreads : 1;
             const int sv_v = (nth_v > 1 && bl->get_threads) ? bl->get_threads() : 0;
             if (nth_v > 1 && bl->set_threads) bl->set_threads(1);
 #ifdef _OPENMP
-#pragma omp parallel num_threads(nth_v) reduction(|:vv_fail)
+#pragma omp parallel num_threads(nth_v)
 #endif
             {
                 const gdft_mark tm = gdft_arena_mark();
                 double *tmp_vv = gdft_take((size_t)v2 * sizeof(double));
                 double *g_vv_p = gdft_take((size_t)v2 * sizeof(double));
                 const int ok = (tmp_vv != NULL && g_vv_p != NULL);
-                if (!ok) vv_fail = 1;
+                if (!ok) atomic_store_explicit(&vv_fail, 1, memory_order_relaxed);
 #ifdef _OPENMP
 #pragma omp for schedule(static)
 #endif
@@ -1375,14 +1376,14 @@ static int cc_grad_ccsd_exact(const gdft_wfn *w, const gdft_job *job, const gdft
         const int sv_cc = (nth_cc > 1 && bl->get_threads) ? bl->get_threads() : 0;
         if (nth_cc > 1 && bl->set_threads) bl->set_threads(1);
         const int is_pk = gdft_df_store_is_pk(w->dfb);
-        int bfail = 0;
-#pragma omp parallel num_threads(nth_cc) reduction(|:bfail)
+        _Atomic int bfail = 0;
+#pragma omp parallel num_threads(nth_cc)
         {
             const gdft_mark tm = gdft_arena_mark();
             double *tmp = gdft_take((size_t)(m * n) * sizeof(double));
             double *bfull = is_pk ? gdft_take((size_t)(n * n) * sizeof(double)) : NULL;
             const int ok = (tmp != NULL && (!is_pk || bfull != NULL));
-            if (!ok) bfail = 1;
+            if (!ok) atomic_store_explicit(&bfail, 1, memory_order_relaxed);
 #pragma omp for schedule(static)
             for (int64_t P = 0; P < nfit; P++) {
                 if (!ok) continue;

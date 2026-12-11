@@ -4,6 +4,7 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include <stdatomic.h>
 #ifdef _OPENMP
 #include <omp.h>
 #endif
@@ -413,7 +414,7 @@ int gdft_mo_ex(const gdft_blas *blas, int64_t naux, int64_t o, int64_t x, int64_
         blas->set_threads(1);
     const size_t size = (size_t)(cnt * o * v);
     const int64_t bat_cap = cnt < TRIAL_BATCH ? cnt : TRIAL_BATCH;
-    int failed = 0;
+    _Atomic int failed = 0;
     double *parts = gdft_scr(5, (size_t)nthreads * size * sizeof(double));
     double *trial_pack = gdft_scr(6, (size_t)(x * cnt * y) * sizeof(double));
     if (!parts || !trial_pack) {
@@ -438,27 +439,19 @@ int gdft_mo_ex(const gdft_blas *blas, int64_t naux, int64_t o, int64_t x, int64_
             }
         }
     }
-#ifdef __EMSCRIPTEN__
-    /* not a reduction clause: LLVM crashes generating one for 64-bit WebAssembly */
-    int *const failp = &failed;
     _Pragma("omp parallel num_threads(nthreads)")
-#else
-    _Pragma("omp parallel num_threads(nthreads) reduction(| : failed)")
-#endif
     {
-#ifdef __EMSCRIPTEN__
-        int failed = 0;
-#else
-#endif
         double *half = gdft_scr(0, (size_t)(bat_cap * o * chunk * y) * sizeof(double));
         double *tmp = gdft_scr(1, (size_t)(o * bat_cap * y) * sizeof(double));
         double *built = full ? gdft_scr(2, (size_t)(chunk * y * v) * sizeof(double)) : NULL;
         double *h0 = full ? gdft_scr(3, (size_t)(n * v) * sizeof(double)) : NULL;
         double *mine = parts + (size_t)thr_idx() * size;
-        failed = !half || !tmp || (full && (!built || !h0));
+        const int thr_fail = !half || !tmp || (full && (!built || !h0));
+        if (thr_fail)
+            atomic_store_explicit(&failed, 1, memory_order_relaxed);
         int chk0 = 1;
         _Pragma("omp for schedule(dynamic, 1)") for (int64_t start = 0; start < naux; start += chunk) {
-            if (failed)
+            if (thr_fail)
                 continue;
             const int64_t nb = naux - start < chunk ? naux - start : chunk;
             const double *r = right ? right + start * y * v : built;
@@ -483,11 +476,6 @@ int gdft_mo_ex(const gdft_blas *blas, int64_t naux, int64_t o, int64_t x, int64_
                     mine + c0 * o * v, v);
             }
         }
-#ifdef __EMSCRIPTEN__
-#pragma omp atomic
-        *failp |= failed;
-#else
-#endif
     }
     if (!failed)
         freduce(res, parts, (int64_t)size, nthreads);
@@ -1176,8 +1164,8 @@ static int exg_sfdf_mv(void *vctx, int64_t nvec, const double *x, double *ax) {
     const int saved = blas->get_threads ? blas->get_threads() : 0;
     if (blas->set_threads)
         blas->set_threads(1);
-    int bad = 0;
-#pragma omp parallel num_threads(ctx->nthreads) reduction(| : bad)
+    _Atomic int bad = 0;
+#pragma omp parallel num_threads(ctx->nthreads)
     {
         GDFT_SPAN_WORK("excited");
         const gdft_mark tm = gdft_arena_mark();
@@ -1185,7 +1173,7 @@ static int exg_sfdf_mv(void *vctx, int64_t nvec, const double *x, double *ax) {
         double *y_loc = gdft_take_zeros((size_t)(nvec * dim) * sizeof(double));
         const int ok = (tmp_ov != NULL && y_loc != NULL);
         if (!ok)
-            bad = 1;
+            atomic_store_explicit(&bad, 1, memory_order_relaxed);
 #pragma omp for schedule(static)
         for (int64_t p = 0; p < naux; p++) {
             if (!ok)
@@ -1347,8 +1335,8 @@ int gdft_exg_sfdf_store(const gdft_blas *blas, int64_t naux, int64_t n, int64_t 
 
     if (blas->set_threads)
         blas->set_threads(1);
-    int bad = 0;
-#pragma omp parallel num_threads(nthreads) reduction(| : bad)
+    _Atomic int bad = 0;
+#pragma omp parallel num_threads(nthreads)
     {
         GDFT_SPAN_WORK("excited");
         const gdft_mark tmark = gdft_arena_mark();
@@ -1359,7 +1347,7 @@ int gdft_exg_sfdf_store(const gdft_blas *blas, int64_t naux, int64_t n, int64_t 
         double *tmp_vn = gdft_take((size_t)(v_b * n) * sizeof(double));
         const int ok = ((!is_pk || bfull != NULL) && tmp_on != NULL && tmp_vn != NULL);
         if (!ok)
-            bad = 1;
+            atomic_store_explicit(&bad, 1, memory_order_relaxed);
 #pragma omp for schedule(static)
         for (int64_t p = 0; p < naux; p++) {
             if (!ok)

@@ -9,6 +9,7 @@
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
+#include <stdatomic.h>
 #ifdef _OPENMP
 #include <omp.h>
 #endif
@@ -132,12 +133,12 @@ static int vscf_solve_modals(int M, int ng, int max_iter, double tol, int nth, d
     int vscf_it = 0;
     for (int it = 0; it < max_iter; it++) {
         vscf_it = it + 1;
-        int oom = 0;
-#pragma omp parallel num_threads(nt_mod) reduction(| : oom)
+        _Atomic int oom = 0;
+#pragma omp parallel num_threads(nt_mod)
         {
             const gdft_mark hm = gdft_arena_mark();
             double *h1 = gdft_take(ng2 * sizeof(double));
-            if (!h1) oom = 1;
+            if (!h1) atomic_store_explicit(&oom, 1, memory_order_relaxed);
 #pragma omp for schedule(static)
             for (int i = 0; i < M; i++) {
                 if (!h1) continue;
@@ -545,14 +546,14 @@ int gdft_vscf_vci_run(const gdft_vscf_cfg *cfg, gdft_vscf_pes_fn pes_fn, void *p
     }
     const double v0 = pes_fn(M, q_zero, pes_ctx);
     free(q_zero);
-    int oom1 = 0;
+    _Atomic int oom1 = 0;
     const int nt1 = (nth > 1 && M * ng > 8) ? nth : 1;
     (void)nt1;
-#pragma omp parallel num_threads(nt1) reduction(| : oom1)
+#pragma omp parallel num_threads(nt1)
     {
         const gdft_mark pm = gdft_arena_mark();
         double *q = gdft_take_zeros((size_t)M * sizeof(double));
-        if (!q) oom1 = 1;
+        if (!q) atomic_store_explicit(&oom1, 1, memory_order_relaxed);
 #pragma omp for schedule(static)
         for (int idx = 0; idx < M * ng; idx++) {
             if (!q) continue;
@@ -580,14 +581,14 @@ int gdft_vscf_vci_run(const gdft_vscf_cfg *cfg, gdft_vscf_pes_fn pes_fn, void *p
         int p = 0;
         for (int i = 0; i < M; i++)
             for (int j = i + 1; j < M; j++) { pair_i[p] = i; pair_j[p] = j; p++; }
-        int oom2 = 0;
+        _Atomic int oom2 = 0;
         const int nt2 = (nth > 1 && n_pairs * (int)ng2 > 16) ? nth : 1;
         (void)nt2;
-#pragma omp parallel num_threads(nt2) reduction(| : oom2)
+#pragma omp parallel num_threads(nt2)
         {
             const gdft_mark pm = gdft_arena_mark();
             double *q = gdft_take_zeros((size_t)M * sizeof(double));
-            if (!q) oom2 = 1;
+            if (!q) atomic_store_explicit(&oom2, 1, memory_order_relaxed);
 #pragma omp for schedule(static)
             for (int pidx = 0; pidx < n_pairs * ng * ng; pidx++) {
                 if (!q) continue;

@@ -3,6 +3,7 @@
 #include "gdft_arena.h"
 #include <math.h>
 #include <string.h>
+#include <stdatomic.h>
 #ifdef _OPENMP
 #include <omp.h>
 #endif
@@ -219,20 +220,20 @@ int gdft_fft3d(int64_t nx, int64_t ny, int64_t nz, double *re, double *im, int s
         return -1;
     const int nt = nthreads > 1 ? nthreads : 1;
     (void)nt;
-    int err = 0;
+    _Atomic int err = 0;
     if (nz > 1) {
 #ifdef _OPENMP
-#pragma omp parallel for schedule(static) num_threads(nt) reduction(| : err)
+#pragma omp parallel for schedule(static) num_threads(nt)
 #endif
         for (int64_t xy = 0; xy < nx * ny; xy++) {
             const int64_t off = xy * nz;
             if (gdft_fft1d(nz, re + off, im + off, sign, normalize) != 0)
-                err |= 1;
+                atomic_store_explicit(&err, 1, memory_order_relaxed);
         }
     }
     if (!err && ny > 1) {
 #ifdef _OPENMP
-#pragma omp parallel for schedule(static) num_threads(nt) reduction(| : err)
+#pragma omp parallel for schedule(static) num_threads(nt)
 #endif
         for (int64_t x = 0; x < nx; x++) {
             const gdft_mark mk = gdft_arena_mark();
@@ -240,7 +241,7 @@ int gdft_fft3d(int64_t nx, int64_t ny, int64_t nz, double *re, double *im, int s
             double *bi = gdft_take((size_t)ny * sizeof(double));
             if (!br || !bi) {
                 gdft_arena_free(mk);
-                err |= 1;
+                atomic_store_explicit(&err, 1, memory_order_relaxed);
                 continue;
             }
             for (int64_t z = 0; z < nz; z++) {
@@ -250,7 +251,7 @@ int gdft_fft3d(int64_t nx, int64_t ny, int64_t nz, double *re, double *im, int s
                     bi[y] = im[idx];
                 }
                 if (gdft_fft1d(ny, br, bi, sign, normalize) != 0)
-                    err |= 1;
+                    atomic_store_explicit(&err, 1, memory_order_relaxed);
                 for (int64_t y = 0; y < ny; y++) {
                     const int64_t idx = (x * ny + y) * nz + z;
                     re[idx] = br[y];
@@ -263,7 +264,7 @@ int gdft_fft3d(int64_t nx, int64_t ny, int64_t nz, double *re, double *im, int s
     if (!err && nx > 1) {
         const int64_t yz = ny * nz;
 #ifdef _OPENMP
-#pragma omp parallel for schedule(static) num_threads(nt) reduction(| : err)
+#pragma omp parallel for schedule(static) num_threads(nt)
 #endif
         for (int64_t y = 0; y < ny; y++) {
             const gdft_mark mk = gdft_arena_mark();
@@ -271,7 +272,7 @@ int gdft_fft3d(int64_t nx, int64_t ny, int64_t nz, double *re, double *im, int s
             double *bi = gdft_take((size_t)nx * sizeof(double));
             if (!br || !bi) {
                 gdft_arena_free(mk);
-                err |= 1;
+                atomic_store_explicit(&err, 1, memory_order_relaxed);
                 continue;
             }
             for (int64_t z = 0; z < nz; z++) {
@@ -281,7 +282,7 @@ int gdft_fft3d(int64_t nx, int64_t ny, int64_t nz, double *re, double *im, int s
                     bi[x] = im[x * yz + base];
                 }
                 if (gdft_fft1d(nx, br, bi, sign, normalize) != 0)
-                    err |= 1;
+                    atomic_store_explicit(&err, 1, memory_order_relaxed);
                 for (int64_t x = 0; x < nx; x++) {
                     re[x * yz + base] = br[x];
                     im[x * yz + base] = bi[x];
@@ -298,26 +299,26 @@ int gdft_fft3d_z(int64_t nx, int64_t ny, int64_t nz, double *z, int sign, int no
         return -1;
     const int nt = nthreads > 1 ? nthreads : 1;
     (void)nt;
-    int err = 0;
+    _Atomic int err = 0;
     if (nz > 1) {
 #ifdef _OPENMP
-#pragma omp parallel for schedule(static) num_threads(nt) reduction(| : err)
+#pragma omp parallel for schedule(static) num_threads(nt)
 #endif
         for (int64_t xy = 0; xy < nx * ny; xy++) {
             if (gdft_fft1d_z(nz, z + 2 * xy * nz, sign, normalize) != 0)
-                err |= 1;
+                atomic_store_explicit(&err, 1, memory_order_relaxed);
         }
     }
     if (!err && ny > 1) {
 #ifdef _OPENMP
-#pragma omp parallel for schedule(static) num_threads(nt) reduction(| : err)
+#pragma omp parallel for schedule(static) num_threads(nt)
 #endif
         for (int64_t x = 0; x < nx; x++) {
             const gdft_mark mk = gdft_arena_mark();
             double *buf = gdft_take((size_t)(2 * ny) * sizeof(double));
             if (!buf) {
                 gdft_arena_free(mk);
-                err |= 1;
+                atomic_store_explicit(&err, 1, memory_order_relaxed);
                 continue;
             }
             for (int64_t iz = 0; iz < nz; iz++) {
@@ -327,7 +328,7 @@ int gdft_fft3d_z(int64_t nx, int64_t ny, int64_t nz, double *z, int sign, int no
                     buf[2 * y + 1] = z[idx + 1];
                 }
                 if (gdft_fft1d_z(ny, buf, sign, normalize) != 0)
-                    err |= 1;
+                    atomic_store_explicit(&err, 1, memory_order_relaxed);
                 for (int64_t y = 0; y < ny; y++) {
                     const int64_t idx = 2 * ((x * ny + y) * nz + iz);
                     z[idx] = buf[2 * y];
@@ -340,14 +341,14 @@ int gdft_fft3d_z(int64_t nx, int64_t ny, int64_t nz, double *z, int sign, int no
     if (!err && nx > 1) {
         const int64_t yz = ny * nz;
 #ifdef _OPENMP
-#pragma omp parallel for schedule(static) num_threads(nt) reduction(| : err)
+#pragma omp parallel for schedule(static) num_threads(nt)
 #endif
         for (int64_t y = 0; y < ny; y++) {
             const gdft_mark mk = gdft_arena_mark();
             double *buf = gdft_take((size_t)(2 * nx) * sizeof(double));
             if (!buf) {
                 gdft_arena_free(mk);
-                err |= 1;
+                atomic_store_explicit(&err, 1, memory_order_relaxed);
                 continue;
             }
             for (int64_t iz = 0; iz < nz; iz++) {
@@ -358,7 +359,7 @@ int gdft_fft3d_z(int64_t nx, int64_t ny, int64_t nz, double *z, int sign, int no
                     buf[2 * x + 1] = z[idx + 1];
                 }
                 if (gdft_fft1d_z(nx, buf, sign, normalize) != 0)
-                    err |= 1;
+                    atomic_store_explicit(&err, 1, memory_order_relaxed);
                 for (int64_t x = 0; x < nx; x++) {
                     const int64_t idx = 2 * (x * yz + base);
                     z[idx] = buf[2 * x];

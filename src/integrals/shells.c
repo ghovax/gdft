@@ -8,6 +8,7 @@
 #include "gdft/gdft_fit.h"
 #include "cint3c_tbl.h"
 #include <math.h>
+#include <stdatomic.h>
 #if defined(__aarch64__) && defined(__ARM_NEON)
 #include <arm_neon.h>
 #elif defined(__AVX2__) && defined(__FMA__)
@@ -655,15 +656,15 @@ int gdft_int_mat_grids(int64_t fn, int64_t opt, int64_t wsize, double *out, cons
     if (nth < 1)
         nth = 1;
     (void)nth;
-    int alloc_err = 0;
-#pragma omp parallel num_threads(nth) reduction(| : alloc_err)
+    _Atomic int alloc_err = 0;
+#pragma omp parallel num_threads(nth)
     {
         GDFT_SPAN_WORK("ints");
         const gdft_mark tmk = gdft_arena_mark();
         double *env_loc = gdft_take((size_t)env_len * sizeof(double));
         double *blk = scr(0, max * max), *work = scr(1, wsize);
         if (!env_loc)
-            alloc_err = 1;
+            atomic_store_explicit(&alloc_err, 1, memory_order_relaxed);
         else
             memcpy(env_loc, env, (size_t)env_len * sizeof(double));
 #pragma omp for schedule(static)

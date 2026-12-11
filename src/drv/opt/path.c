@@ -6,6 +6,7 @@
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
+#include <stdatomic.h>
 #ifdef _OPENMP
 #include <omp.h>
 #endif
@@ -59,15 +60,16 @@ static int path_eval_batch(const gdft_job *job, const gdft_path_cfg *cfg, int n_
         { gdft_arena_free(_am); return rc == GDFT_OK ? 0 : -1; }
     }
     const int n_teams = n_act < tot_thr ? n_act : tot_thr;
-    int fail = 0;
-#pragma omp parallel for schedule(dynamic, 1) num_threads(n_teams) reduction(| : fail)
+    (void)n_teams;
+    _Atomic int fail = 0;
+#pragma omp parallel for schedule(dynamic, 1) num_threads(n_teams)
     for (int i = 0; i < n_img; i++) {
         if (active && !active[i])
             continue;
         if (cfg->pes(natm, job->z, xyz_all + (size_t)i * (size_t)dof, &e_all[i],
                 g_all + (size_t)i * (size_t)dof, cfg->pes_ctx)
             != 0)
-            fail = 1;
+            atomic_store_explicit(&fail, 1, memory_order_relaxed);
     }
     { gdft_arena_free(_am); return fail ? -1 : 0; }
 }
@@ -518,6 +520,7 @@ int gdft_path_geodesic(int natm, const int *zval, const double *xyz_a, const dou
     const int np = natm * (natm - 1) / 2;
     const int mit = max_iter > 0 ? max_iter : 80;
     const int nth = nthreads > 0 ? nthreads : 1;
+    (void)nth;
 
     /* Initial linear interpolation between endpoints. */
     for (int k = 0; k < n_img; k++) {

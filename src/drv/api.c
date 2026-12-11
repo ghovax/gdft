@@ -8,6 +8,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <stdatomic.h>
 
 static int set_diag(gdft_diag *d, int code, const char *field, const char *msg) {
     if (d) {
@@ -1029,8 +1030,8 @@ int gdft_api_batch_run(const gdft_job *jobs, int n_jobs, int task, int total_thr
     if (W > n_jobs)
         W = n_jobs;
     const int t_per = (tot / W) > 0 ? (tot / W) : 1;
-    int fail = 0;
-#pragma omp parallel for schedule(dynamic, 1) num_threads(W) reduction(| : fail)
+    _Atomic int fail = 0;
+#pragma omp parallel for schedule(dynamic, 1) num_threads(W)
     for (int i = 0; i < n_jobs; i++) {
         gdft_job pt = jobs[i];
         pt.nthreads = t_per;
@@ -1039,7 +1040,7 @@ int gdft_api_batch_run(const gdft_job *jobs, int n_jobs, int task, int total_thr
         pt.on_scf = NULL;
         pt.on_td = NULL;
         if (gdft_job_run(&pt, task, NULL, &results[i]) != 0 || results[i].scf_unconv)
-            fail = 1;
+            atomic_store_explicit(&fail, 1, memory_order_relaxed);
     }
     return fail ? GDFT_ERR_RUNTIME : GDFT_OK;
 }

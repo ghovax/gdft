@@ -8,6 +8,7 @@ int gdft_metfac_facs_pk(const gdft_blas *blas, const gdft_metfac *mf, double *ra
 #include "../../../include/gdft/gdft_posthf.h"
 #include "../../../include/gdft/gdft_gpu.h"
 #include "../../../include/gdft/gdft_scratch.h"
+#include <stdatomic.h>
 #if defined(__aarch64__) && defined(__ARM_NEON)
 #include <arm_neon.h>
 #elif defined(__AVX2__) && defined(__FMA__)
@@ -59,8 +60,8 @@ int build_bov_slice(const gdft_blas *bl, int64_t nfit, int64_t n, int64_t nmo, i
         pb = nfit;
     const int is_pk = gdft_df_store_is_pk(store);
     const int64_t nn = n * n;
-    int oom = 0;
-#pragma omp parallel num_threads(pthr) reduction(| : oom)
+    _Atomic int oom = 0;
+#pragma omp parallel num_threads(pthr)
     {
         const gdft_mark tmark = gdft_arena_mark();
         double *tp = gdft_take((size_t)(pb * n * ni) * sizeof(double));
@@ -68,7 +69,7 @@ int build_bov_slice(const gdft_blas *bl, int64_t nfit, int64_t n, int64_t nmo, i
         double *bfull = is_pk ? gdft_take((size_t)nn * sizeof(double)) : NULL;
         const int ok = (tp != NULL && bv != NULL && (!is_pk || bfull != NULL));
         if (!ok)
-            oom = 1;
+            atomic_store_explicit(&oom, 1, memory_order_relaxed);
 #pragma omp for schedule(static)
         for (int64_t p0 = 0; p0 < nfit; p0 += pb) {
             if (!ok)
@@ -561,8 +562,8 @@ static int mp2_build_bov_ovp(const gdft_blas *bl, int64_t nfit, int64_t n, int64
     enum { MP2_PB_MAX = 16 };
     const int64_t pb = (nfit < MP2_PB_MAX) ? nfit : MP2_PB_MAX;
     const int64_t nn = n * n;
-    int oom = 0;
-#pragma omp parallel num_threads(pthr) reduction(| : oom)
+    _Atomic int oom = 0;
+#pragma omp parallel num_threads(pthr)
     {
         const gdft_mark tmark = gdft_arena_mark();
         double *tp = gdft_take((size_t)(pb * n * ni) * sizeof(double));
@@ -570,7 +571,7 @@ static int mp2_build_bov_ovp(const gdft_blas *bl, int64_t nfit, int64_t n, int64
         double *bfull = is_pk ? gdft_take((size_t)nn * sizeof(double)) : NULL;
         const int ok = (tp != NULL && bv != NULL && (!is_pk || bfull != NULL));
         if (!ok)
-            oom = 1;
+            atomic_store_explicit(&oom, 1, memory_order_relaxed);
 #pragma omp for schedule(static)
         for (int64_t p0 = 0; p0 < nfit; p0 += pb) {
             if (!ok)
@@ -926,15 +927,15 @@ static int mp2_sym_contract_ovp_slice(const gdft_blas *bl, gdft_gpu_dev *gpu, in
     if (bl->set_threads)
         bl->set_threads(1);
     double ec = 0.0;
-    int oom = 0;
+    _Atomic int oom = 0;
     {
         GDFT_SPAN_STAGE(sp_c, "mp2", "contract");
-#pragma omp parallel num_threads(nth) reduction(| : oom) reduction(+ : ec)
+#pragma omp parallel num_threads(nth) reduction(+ : ec)
         {
             const gdft_mark tmark = gdft_arena_mark();
             double *k_blk = gdft_take((size_t)(nb_occ * v) * (size_t)(nb_occ * v) * sizeof(double));
             if (!k_blk)
-                oom = 1;
+                atomic_store_explicit(&oom, 1, memory_order_relaxed);
 #pragma omp for schedule(dynamic, 1)
             for (int64_t tidx = 0; tidx < ntiles; tidx++) {
                 if (!k_blk)
@@ -986,14 +987,14 @@ static int mp2_off_contract_ovp_slice(const gdft_blas *bl, gdft_gpu_dev *gpu, in
     const int saved = bl->get_threads ? bl->get_threads() : 0;
     if (bl->set_threads) bl->set_threads(1);
     double ec = 0.0;
-    int oom = 0;
+    _Atomic int oom = 0;
     {
         GDFT_SPAN_STAGE(sp_c, "mp2", "contract");
-#pragma omp parallel num_threads(nth) reduction(| : oom) reduction(+ : ec)
+#pragma omp parallel num_threads(nth) reduction(+ : ec)
         {
             const gdft_mark tmark = gdft_arena_mark();
             double *k_blk = gdft_take((size_t)(nb_occ * v) * (size_t)(nb_occ * v) * sizeof(double));
-            if (!k_blk) oom = 1;
+            if (!k_blk) atomic_store_explicit(&oom, 1, memory_order_relaxed);
 #pragma omp for schedule(dynamic, 1)
             for (int64_t tidx = 0; tidx < ntiles; tidx++) {
                 if (!k_blk) continue;
@@ -1084,15 +1085,15 @@ static int mp2_ab_contract_ovp_slice(const gdft_blas *bl, gdft_gpu_dev *gpu, int
     if (bl->set_threads)
         bl->set_threads(1);
     double ec = 0.0;
-    int oom = 0;
+    _Atomic int oom = 0;
     {
         GDFT_SPAN_STAGE(sp_c, "mp2", "contract");
-#pragma omp parallel num_threads(nth) reduction(| : oom) reduction(+ : ec)
+#pragma omp parallel num_threads(nth) reduction(+ : ec)
         {
             const gdft_mark tmark = gdft_arena_mark();
             double *k_blk = gdft_take((size_t)(nb_ab * va) * (size_t)(nb_ab * vb) * sizeof(double));
             if (!k_blk)
-                oom = 1;
+                atomic_store_explicit(&oom, 1, memory_order_relaxed);
 #pragma omp for schedule(dynamic, 1)
             for (int64_t tidx = 0; tidx < ntiles; tidx++) {
                 if (!k_blk)
@@ -1220,8 +1221,8 @@ static double *mp2_build_bov_direct(const gdft_wfn *w, const gdft_job *job, cons
     if (pthr > 1 && bl->set_threads)
         bl->set_threads(1);
     const int64_t nn = n * n;
-    int oom = 0;
-#pragma omp parallel num_threads(pthr) reduction(| : oom)
+    _Atomic int oom = 0;
+#pragma omp parallel num_threads(pthr)
     {
         const gdft_mark tmk = gdft_arena_mark();
         double *bfull = gdft_take((size_t)(max_nk * nn) * sizeof(double));
@@ -1229,7 +1230,7 @@ static double *mp2_build_bov_direct(const gdft_wfn *w, const gdft_job *job, cons
         double *blk = gdft_take((size_t)(max_ao * max_ao * max_nk) * sizeof(double));
         double *work = gdft_take((size_t)(w3 > 0 ? w3 : 1) * sizeof(double));
         if (!bfull || !tp || !blk || !work)
-            oom = 1;
+            atomic_store_explicit(&oom, 1, memory_order_relaxed);
 #pragma omp for schedule(dynamic, 1)
         for (int64_t ak = 0; ak < naxsh; ak++) {
             if (!bfull || !tp || !blk || !work)
@@ -1331,13 +1332,13 @@ static int mp2_sym_contract_pov(const gdft_blas *bl, gdft_gpu_dev *gpu, int64_t 
     if (bl->set_threads)
         bl->set_threads(1);
     double ec = 0.0;
-    int oom = 0;
-#pragma omp parallel num_threads(nth) reduction(| : oom) reduction(+ : ec)
+    _Atomic int oom = 0;
+#pragma omp parallel num_threads(nth) reduction(+ : ec)
     {
         const gdft_mark tmark = gdft_arena_mark();
         double *k_blk = gdft_take((size_t)(nb_occ * v) * (size_t)(nb_occ * v) * sizeof(double));
         if (!k_blk)
-            oom = 1;
+            atomic_store_explicit(&oom, 1, memory_order_relaxed);
 #pragma omp for schedule(dynamic, 1)
         for (int64_t tidx = 0; tidx < ntiles; tidx++) {
             if (!k_blk)
@@ -1423,13 +1424,13 @@ static int mp2_ab_contract_pov(const gdft_blas *bl, int64_t nfit, int64_t core, 
     if (bl->set_threads)
         bl->set_threads(1);
     double ec = 0.0;
-    int oom = 0;
-#pragma omp parallel num_threads(nth) reduction(| : oom) reduction(+ : ec)
+    _Atomic int oom = 0;
+#pragma omp parallel num_threads(nth) reduction(+ : ec)
     {
         const gdft_mark tmark = gdft_arena_mark();
         double *k_blk = gdft_take((size_t)(nb_ab * va) * (size_t)(nb_ab * vb) * sizeof(double));
         if (!k_blk)
-            oom = 1;
+            atomic_store_explicit(&oom, 1, memory_order_relaxed);
 #pragma omp for schedule(dynamic, 1)
         for (int64_t tidx = 0; tidx < ntiles; tidx++) {
             if (!k_blk)
@@ -2947,16 +2948,16 @@ static int dlpno_build_b_lmo_pao(const gdft_blas *bl, int nthreads, int64_t n, i
     GDFT_SPAN_STAGE(_sp_blp, "dlpno", "b_lmo_pao");
     const int64_t nn = n * n, PB = 32;
     const int64_t nblk = (nfit + PB - 1) / PB;
-    int err = 0;
+    _Atomic int err = 0;
     const int saved = mp2_blas_single(bl, nthreads > 1);
-#pragma omp parallel num_threads(nthreads) reduction(| : err)
+#pragma omp parallel num_threads(nthreads)
     {
         const gdft_mark tmark = gdft_arena_mark();
         double *tmp_on = gdft_take((size_t)(o * n) * sizeof(double));
         double *tmp_op = gdft_take((size_t)(PB * o * npao) * sizeof(double));
         const int thr_ok = (tmp_on != NULL && tmp_op != NULL);
         if (!thr_ok)
-            err = 1;
+            atomic_store_explicit(&err, 1, memory_order_relaxed);
 #pragma omp for schedule(dynamic, 1)
         for (int64_t bi = 0; bi < nblk; bi++) {
             if (!thr_ok) { continue; }

@@ -1,4 +1,5 @@
 #include <stdio.h>
+#include <stdatomic.h>
 #ifdef _OPENMP
 #include <omp.h>
 #endif
@@ -356,13 +357,13 @@ static int td_mo_apply_xc(td_op *op, const td_xc_pruned *xp, int64_t cnt, const 
             const int sv_c = (nth > 1 && bl->get_threads) ? bl->get_threads() : 0;
             if (nth > 1 && bl->set_threads)
                 bl->set_threads(1);
-            int sym_oom = 0;
-#pragma omp parallel for num_threads(nth) schedule(static) reduction(| : sym_oom)
+            _Atomic int sym_oom = 0;
+#pragma omp parallel for num_threads(nth) schedule(static)
             for (int64_t c = 0; c < len; c++) {
                 const gdft_mark cm = gdft_arena_mark();
                 double *tmp_c = gdft_take((size_t)nn * sizeof(double));
                 if (!tmp_c) {
-                    sym_oom = 1;
+                    atomic_store_explicit(&sym_oom, 1, memory_order_relaxed);
                 } else {
                     bl->dgemm(101, 111, 111, n, n, o, 1.0, op->occ, o, op->left + c * o * n, n, 0.0, tmp_c, n);
                     double *restrict sc = op->sym + c * nn;

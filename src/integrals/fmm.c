@@ -4,6 +4,7 @@
 #include "gdft_common.h"
 #include "gdft_linalg.h"
 #include <math.h>
+#include <stdatomic.h>
 
 /* Shared declarations of the Cartesian multipole routines: moments of Gaussian charge distributions, interaction
  * tensors, tree translations, and the near and far Coulomb fields. */
@@ -1739,8 +1740,8 @@ static int marij_octree_eval(const gdft_marij *mj, const double *atom_moms, int6
     marij_octree_geom(nnodes, p_st, p_sp, p_ord, mj->atom_xyz, mj->extents, ctrs, rad, max_ext);
 
     /* P2M: convert atomic Cartesian multipoles to solid harmonics and shift to leaf centers. */
-    int alloc_err = 0;
-#pragma omp parallel num_threads(nth) reduction(| : alloc_err)
+    _Atomic int alloc_err = 0;
+#pragma omp parallel num_threads(nth)
     {
         const gdft_mark tm = gdft_arena_mark();
         double *qa_re = gdft_take((size_t)nh_in * sizeof(double));
@@ -1749,7 +1750,7 @@ static int marij_octree_eval(const gdft_marij *mj, const double *atom_moms, int6
         double *ri = gdft_take((size_t)nh * sizeof(double));
         const int ok = (qa_re && qa_im && rr && ri);
         if (!ok)
-            alloc_err = 1;
+            atomic_store_explicit(&alloc_err, 1, memory_order_relaxed);
 #pragma omp for schedule(static)
         for (int64_t u = 0; u < nnodes; u++) {
             if (!ok || !marij_node_is_leaf(p_ch, u))
@@ -1811,7 +1812,7 @@ static int marij_octree_eval(const gdft_marij *mj, const double *atom_moms, int6
         marij_sh_expand(m_re + u * nh, m_im + u * nh, p_tree, mf_re + u * nf, mf_im + u * nf);
 
     /* M2L: translate well-separated source box multipoles into target box local expansions. */
-#pragma omp parallel num_threads(nth) reduction(| : alloc_err)
+#pragma omp parallel num_threads(nth)
     {
         const gdft_mark tm = gdft_arena_mark();
         double *ir = gdft_take((size_t)nh * sizeof(double));
@@ -1820,7 +1821,7 @@ static int marij_octree_eval(const gdft_marij *mj, const double *atom_moms, int6
         double *ifi = gdft_take((size_t)nf * sizeof(double));
         const int ok = (ir && ii && ifr && ifi);
         if (!ok)
-            alloc_err = 1;
+            atomic_store_explicit(&alloc_err, 1, memory_order_relaxed);
 #pragma omp for schedule(dynamic, 1)
         for (int64_t u = 0; u < nnodes; u++) {
             if (!ok || m2l_bnds[u] >= m2l_bnds[u + 1])
@@ -1854,7 +1855,7 @@ static int marij_octree_eval(const gdft_marij *mj, const double *atom_moms, int6
     }
 
     /* L2P: shift leaf local expansions to atomic centers and convert to Cartesian derivatives. */
-#pragma omp parallel num_threads(nth) reduction(| : alloc_err)
+#pragma omp parallel num_threads(nth)
     {
         const gdft_mark tm = gdft_arena_mark();
         double *la_re = gdft_take((size_t)nh_out * sizeof(double));
@@ -1863,7 +1864,7 @@ static int marij_octree_eval(const gdft_marij *mj, const double *atom_moms, int6
         double *ri = gdft_take((size_t)nh * sizeof(double));
         const int ok = (la_re && la_im && rr && ri);
         if (!ok)
-            alloc_err = 1;
+            atomic_store_explicit(&alloc_err, 1, memory_order_relaxed);
 #pragma omp for schedule(static)
         for (int64_t u = 0; u < nnodes; u++) {
             if (!ok || !marij_node_is_leaf(p_ch, u))
@@ -1979,14 +1980,14 @@ int gdft_fmm_marij_grad(const gdft_marij *mj, const double *atom_moms, int nthre
             t_dx[3 * t + 2] = marij_find_comp(mj->tcomp, tmax_g, x, y, z + 1);
         }
     }
-    int alloc_err = 0;
-#pragma omp parallel num_threads(nth) reduction(| : alloc_err)
+    _Atomic int alloc_err = 0;
+#pragma omp parallel num_threads(nth)
     {
         const gdft_mark tm = gdft_arena_mark();
         double *tens = n_dir > 0 ? gdft_take((size_t)tmax_g * sizeof(double)) : NULL;
         const int ok = (n_dir <= 0 || tens != NULL);
         if (!ok)
-            alloc_err = 1;
+            atomic_store_explicit(&alloc_err, 1, memory_order_relaxed);
 #pragma omp for schedule(dynamic, 1)
         for (int64_t a = 0; a < natm; a++) {
             if (!ok)
@@ -2049,13 +2050,13 @@ int gdft_fmm_marij_hess(const gdft_marij *mj, const double *atom_moms, int nthre
         return 0;
     const int nth = nthreads > 0 ? nthreads : 1;
     (void)nth;
-    int alloc_err = 0;
-#pragma omp parallel num_threads(nth) reduction(| : alloc_err)
+    _Atomic int alloc_err = 0;
+#pragma omp parallel num_threads(nth)
     {
         const gdft_mark tmark = gdft_arena_mark();
         double *tens = gdft_take((size_t)nt * sizeof(double));
         if (!tens)
-            alloc_err = 1;
+            atomic_store_explicit(&alloc_err, 1, memory_order_relaxed);
 #pragma omp for schedule(dynamic, 1)
         for (int64_t a = 0; a < natm; a++) {
             if (!tens)
@@ -2162,13 +2163,13 @@ int gdft_fmm_sh_coul(int64_t natm, int64_t lmax, const double *xyz, const double
         memset(efield_out, 0, (size_t)(3 * natm) * sizeof(double));
     const int nth = nthreads > 0 ? nthreads : 1;
     (void)nth;
-    int alloc_err = 0;
-#pragma omp parallel num_threads(nth) reduction(| : alloc_err)
+    _Atomic int alloc_err = 0;
+#pragma omp parallel num_threads(nth)
     {
         const gdft_mark tm = gdft_arena_mark();
         double *Ilm = gdft_take((size_t)nsh * sizeof(double));
         if (!Ilm)
-            alloc_err = 1;
+            atomic_store_explicit(&alloc_err, 1, memory_order_relaxed);
 #pragma omp for schedule(dynamic, 1)
         for (int64_t a = 0; a < natm; a++) {
             if (!Ilm)
@@ -2231,13 +2232,13 @@ int gdft_fmm_sh_grad(int64_t natm, int64_t lmax, const double *xyz, const double
     memset(grad_out, 0, (size_t)(3 * natm) * sizeof(double));
     const int nth = nthreads > 0 ? nthreads : 1;
     (void)nth;
-    int alloc_err = 0;
-#pragma omp parallel num_threads(nth) reduction(| : alloc_err)
+    _Atomic int alloc_err = 0;
+#pragma omp parallel num_threads(nth)
     {
         const gdft_mark tm = gdft_arena_mark();
         double *Ilm = gdft_take((size_t)nsh * sizeof(double));
         if (!Ilm)
-            alloc_err = 1;
+            atomic_store_explicit(&alloc_err, 1, memory_order_relaxed);
 #pragma omp for schedule(dynamic, 1)
         for (int64_t a = 0; a < natm; a++) {
             if (!Ilm)
@@ -2330,14 +2331,14 @@ static int marij_coul_proj(int64_t natm, int64_t n, int nth,
     (void)nth;
     const int64_t nn = n * n;
     const int is_pk = gdft_df_store_is_pk(dfb);
-    int alloc_err = 0;
-#pragma omp parallel num_threads(nth) reduction(| : alloc_err)
+    _Atomic int alloc_err = 0;
+#pragma omp parallel num_threads(nth)
     {
         const gdft_mark tm = gdft_arena_mark();
         double *bfull = is_pk ? gdft_take((size_t)nn * sizeof(double)) : NULL;
         const int thr_ok = (!is_pk || bfull != NULL);
         if (!thr_ok)
-            alloc_err = 1;
+            atomic_store_explicit(&alloc_err, 1, memory_order_relaxed);
 #pragma omp for schedule(dynamic, 1)
         for (int64_t ap = 0; ap < natm; ap++) {
             if (!thr_ok)
@@ -2380,9 +2381,9 @@ static int marij_coul_acc(int64_t natm, int64_t n, int nth,
     (void)nth;
     const int64_t nn = n * n;
     const int is_pk = gdft_df_store_is_pk(dfb);
-    int alloc_err = 0;
+    _Atomic int alloc_err = 0;
     memset(J_out, 0, (size_t)nn * sizeof(double));
-#pragma omp parallel num_threads(nth) reduction(| : alloc_err)
+#pragma omp parallel num_threads(nth)
     {
         const gdft_mark tm = gdft_arena_mark();
         double *jloc = gdft_take_zeros((size_t)nn * sizeof(double));
@@ -2390,7 +2391,7 @@ static int marij_coul_acc(int64_t natm, int64_t n, int nth,
         int64_t *in_ap = gdft_take((size_t)natm * sizeof(int64_t));
         const int thr_ok = (jloc != NULL && (!is_pk || bfull != NULL) && in_ap != NULL);
         if (!thr_ok)
-            alloc_err = 1;
+            atomic_store_explicit(&alloc_err, 1, memory_order_relaxed);
         else
             for (int64_t a = 0; a < natm; a++)
                 in_ap[a] = -1;

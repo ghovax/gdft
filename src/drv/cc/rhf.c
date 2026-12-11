@@ -2,6 +2,7 @@
 #include "../../../include/gdft/gdft_trc.h"
 #include "../../../include/gdft/gdft_gpu.h"
 #include "../../../include/gdft/gdft_parallel.h"
+#include <stdatomic.h>
 #ifdef _OPENMP
 #include <omp.h>
 #endif
@@ -2095,13 +2096,13 @@ static int dlpno_cc_build_pnos(const gdft_blas *bl, int nth, int64_t o, int64_t 
     }
     double e_weak = 0.0, e_pno = 0.0, sum_pno = 0.0;
     int64_t n_str = 0, n_weak = 0;
-    int err = 0;
+    _Atomic int err = 0;
     const int sv = (pthr > 1 && bl->get_threads) ? bl->get_threads() : 0;
     if (pthr > 1 && bl->set_threads) bl->set_threads(1);
 #pragma omp parallel for num_threads(pthr) schedule(dynamic, 1) \
-    reduction(+ : e_weak, e_pno, sum_pno, n_str, n_weak) reduction(| : err)
+    reduction(+ : e_weak, e_pno, sum_pno, n_str, n_weak)
     for (int64_t ij = 0; ij < npair; ij++) {
-        if (err) continue;
+        if (atomic_load_explicit(&err, memory_order_relaxed)) continue;
         int64_t j = (int64_t)(0.5 * (sqrt(1.0 + 8.0 * (double)ij) - 1.0));
         while (j * (j + 1) / 2 > ij) j--;
         while ((j + 1) * (j + 2) / 2 <= ij) j++;
@@ -2151,7 +2152,7 @@ static int dlpno_cc_build_pnos(const gdft_blas *bl, int nth, int64_t o, int64_t 
                 dij[a * v + b] = dij[b * v + a] = avg;
             }
         if (gdft_eigh(bl, v, dij, occ) != 0) {
-            err = 1;
+            atomic_store_explicit(&err, 1, memory_order_relaxed);
             continue;
         }
         int64_t npno = 0;

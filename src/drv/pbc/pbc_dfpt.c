@@ -12,6 +12,7 @@
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
+#include <stdatomic.h>
 
 static const double _DFPT_PI = 3.14159265358979323846;
 static const double _DFPT_AMU_ME = 1822.888486209; /* 1 amu in electron masses */
@@ -71,9 +72,9 @@ static int dfpt_build_fc0(const gdft_job *job, double dh, int nth, double *fc0) 
     const int inner_thr = (wthr == 1) ? nth : 1;
     const int sv_bl = (wthr > 1 && job->bl->get_threads) ? job->bl->get_threads() : 0;
     if (wthr > 1 && job->bl->set_threads) job->bl->set_threads(1);
-    int pfail = 0;
+    _Atomic int pfail = 0;
 #ifdef _OPENMP
-#pragma omp parallel for schedule(dynamic, 1) num_threads(wthr) reduction(| : pfail)
+#pragma omp parallel for schedule(dynamic, 1) num_threads(wthr)
 #endif
     for (int idx = 0; idx < ndisp; idx++) {
         const int col = idx >> 1;
@@ -88,7 +89,7 @@ static int dfpt_build_fc0(const gdft_job *job, double dh, int nth, double *fc0) 
         gdft_res rp;
         memset(&rp, 0, sizeof(rp));
         rp.grad = disp_g + (int64_t)idx * dof;
-        if (gdft_pbc_run(&jp, GDFT_FORCE, &rp) != 0) pfail = 1;
+        if (gdft_pbc_run(&jp, GDFT_FORCE, &rp) != 0) atomic_store_explicit(&pfail, 1, memory_order_relaxed);
         gdft_arena_free(tm);
     }
     if (sv_bl > 0 && job->bl->set_threads) job->bl->set_threads(sv_bl);
@@ -696,14 +697,14 @@ int gdft_pbc_ifc_eval_batch(const gdft_blas *bl, const gdft_pbc_ifc *ifc,
     if (!bl || !ifc || !q_frac_list || !omega_cm_out || nq < 1) return -1;
     const int dof = 3 * ifc->natm_uc;
     const int nth = (nthreads > 1) ? nthreads : 1; (void)nth;
-    int err = 0;
+    _Atomic int err = 0;
     #ifdef _OPENMP
-#pragma omp parallel for schedule(static) num_threads(nth) reduction(| : err)
+#pragma omp parallel for schedule(static) num_threads(nth)
 #endif
     for (int iq = 0; iq < nq; iq++) {
         if (gdft_pbc_ifc_eval_q(bl, ifc, q_frac_list + (size_t)iq * 3,
                 omega_cm_out + (size_t)iq * dof, NULL, NULL) != 0)
-            err = 1;
+            atomic_store_explicit(&err, 1, memory_order_relaxed);
     }
         return err ? -1 : 0;
 }

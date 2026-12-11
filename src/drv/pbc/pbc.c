@@ -5,6 +5,7 @@
 #include "../priv.h"
 #include "../tbls.h"
 #include <complex.h>
+#include <stdatomic.h>
 #ifdef _OPENMP
 #include <omp.h>
 #endif
@@ -993,14 +994,14 @@ static int pbc_becke_uc_mask(int natm, int n_sup, const double *xyz_sup, gdft_gr
             if (d > 1.0e-12) inv_r[a * n_sup + b] = inv_r[b * n_sup + a] = 1.0 / d;
         }
     (void)nth;
-    int alloc_err = 0;
+    _Atomic int alloc_err = 0;
 #ifdef _OPENMP
-#pragma omp parallel num_threads(nth) reduction(| : alloc_err)
+#pragma omp parallel num_threads(nth)
 #endif
     {
         const gdft_mark tmk = gdft_arena_mark();
         double *ra = gdft_take((size_t)n_sup * sizeof(double));
-        if (!ra) alloc_err = 1;
+        if (!ra) atomic_store_explicit(&alloc_err, 1, memory_order_relaxed);
 #ifdef _OPENMP
 #pragma omp for schedule(static)
 #endif

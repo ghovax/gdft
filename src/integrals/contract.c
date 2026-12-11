@@ -8,6 +8,7 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include <stdatomic.h>
 #if defined(__ARM_NEON) && defined(__aarch64__)
 #include <arm_neon.h>
 #elif defined(__AVX2__) && defined(__FMA__)
@@ -1554,13 +1555,13 @@ int gdft_df_half_mat(const void *vblas, const gdft_df_store *store, int64_t nfit
         const int saved = blas->get_threads ? blas->get_threads() : 0;
         if (blas->set_threads)
             blas->set_threads(1);
-        int err = 0;
-#pragma omp parallel num_threads(nth) reduction(| : err)
+        _Atomic int err = 0;
+#pragma omp parallel num_threads(nth)
         {
             const gdft_mark tm = gdft_arena_mark();
             double *bfull = gdft_take_zeros((size_t)(n * n) * sizeof(double));
             if (!bfull) {
-                err = 1;
+                atomic_store_explicit(&err, 1, memory_order_relaxed);
             } else {
 #pragma omp for schedule(static)
                 for (int64_t p = 0; p < nfit; p++) {

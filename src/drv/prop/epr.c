@@ -10,6 +10,7 @@
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
+#include <stdatomic.h>
 #ifdef _OPENMP
 #include <omp.h>
 #endif
@@ -1018,10 +1019,10 @@ int gdft_soc_ao_ints(const gdft_job *job, const double *dm_ao, gdft_soc_mode mod
     memset(h_so_xyz, 0, (size_t)(3 * nn) * sizeof(double));
     const int64_t wso_sz = gdft_query_work(job->ci->prinvxp, 2, m.atm, m.natm, m.bas, m.nbas, m.env);
     const _soc_cint4_fn fn2 = (_soc_cint4_fn)(uintptr_t)job->ci->prinvxp;
-    int bad1e = 0;
+    _Atomic int bad1e = 0;
 
     /* Screened 1-electron Breit-Pauli or Koseki Z_eff spin-orbit integrals: W_1e = -(alpha^2/2) sum_A Z_A prinvxp(R_A). */
-#pragma omp parallel num_threads(nth) reduction(| : bad1e)
+#pragma omp parallel num_threads(nth)
     {
         GDFT_SPAN_WORK("prop");
         const gdft_mark tm = gdft_arena_mark();
@@ -1031,7 +1032,7 @@ int gdft_soc_ao_ints(const gdft_job *job, const double *dm_ao, gdft_soc_mode mod
         double *work = gdft_take((size_t)(wso_sz > 0 ? wso_sz : 1) * sizeof(double));
         const int ok = (env_t != NULL && blk != NULL && acc != NULL && work != NULL);
         if (!ok)
-            bad1e = 1;
+            atomic_store_explicit(&bad1e, 1, memory_order_relaxed);
         else
             memcpy(env_t, m.env, (size_t)m.env_len * sizeof(double));
 #pragma omp for schedule(guided)

@@ -7,6 +7,7 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include <stdatomic.h>
 #ifdef _OPENMP
 #include <omp.h>
 #endif
@@ -408,17 +409,17 @@ static int fmo_run_monomers(const gdft_job *thr_job, const gdft_mol *m, const gd
             err = 1;
             break;
         }
-        int err_flag = 0;
+        _Atomic int err_flag = 0;
 #ifdef _OPENMP
-#pragma omp parallel for schedule(dynamic, 1) num_threads(nth) reduction(| : err_flag)
+#pragma omp parallel for schedule(dynamic, 1) num_threads(nth)
 #endif
         for (int I = 0; I < nf; I++) {
-            if (err_flag)
+            if (atomic_load_explicit(&err_flag, memory_order_relaxed))
                 continue;
             const double *q_use = (pass == 0) ? NULL : emb_q;
             const int do_corr = (pass == 2) ? opts->corr_method : 0;
             if (fmo_run_monomer_state(&monos[I], m, q_use, do_corr, &e1_scf[I], &e1_cor[I], q_next) != 0)
-                err_flag = 1;
+                atomic_store_explicit(&err_flag, 1, memory_order_relaxed);
         }
         if (err_flag) {
             err = 1;
@@ -509,18 +510,18 @@ static int fmo_run_trimers(const gdft_job *thr_job, const gdft_mol *m, const gdf
         gdft_arena_free(mark);
         return -1;
     }
-    int err_tri = 0;
+    _Atomic int err_tri = 0;
 #ifdef _OPENMP
-#pragma omp parallel for schedule(dynamic, 1) num_threads(nth) reduction(| : err_tri)
+#pragma omp parallel for schedule(dynamic, 1) num_threads(nth)
 #endif
     for (int t = 0; t < ntris; t++) {
-        if (err_tri)
+        if (atomic_load_explicit(&err_tri, memory_order_relaxed))
             continue;
         const int I = tri_i[t], J = tri_j[t], K = tri_k[t];
         const gdft_mark tmark = gdft_arena_mark();
         int *in_loc = gdft_take_zeros((size_t)nf * sizeof(int));
         if (!in_loc) {
-            err_tri = 1;
+            atomic_store_explicit(&err_tri, 1, memory_order_relaxed);
             gdft_arena_free(tmark);
             continue;
         }
@@ -529,7 +530,7 @@ static int fmo_run_trimers(const gdft_job *thr_job, const gdft_mol *m, const gdf
         in_loc[K] = 1;
         double es3 = 0.0, ec3 = 0.0;
         if (fmo_run_subsystem(thr_job, m, opts->atom_frag, in_loc, 3, emb_q, opts->corr_method, &es3, &ec3, NULL) != 0) {
-            err_tri = 1;
+            atomic_store_explicit(&err_tri, 1, memory_order_relaxed);
             gdft_arena_free(tmark);
             continue;
         }
@@ -705,12 +706,12 @@ int gdft_fmo_run(const gdft_job *job, const gdft_mol *m, const gdft_fmo_opts *op
     double *d2_scf = gdft_take_zeros((size_t)(npairs > 0 ? npairs : 1) * sizeof(double));
     double *d2_cor = gdft_take_zeros((size_t)(npairs > 0 ? npairs : 1) * sizeof(double));
     uint8_t *dim_active_p = gdft_take_zeros((size_t)(npairs > 0 ? npairs : 1));
-    int err_dim = 0;
+    _Atomic int err_dim = 0;
 #ifdef _OPENMP
-#pragma omp parallel for schedule(dynamic, 1) num_threads(nth) reduction(| : err_dim) if (npairs > 1 && nth > 1)
+#pragma omp parallel for schedule(dynamic, 1) num_threads(nth)
 #endif
     for (int p = 0; p < npairs; p++) {
-        if (err_dim) continue;
+        if (atomic_load_explicit(&err_dim, memory_order_relaxed)) continue;
         const int I = pair_i[p], J = pair_j[p];
         const double dist = fmo_min_frag_dist(m, opts->atom_frag, I, J);
         if (rc2 > 0.0 && dist > rc2) {
@@ -725,7 +726,7 @@ int gdft_fmo_run(const gdft_job *job, const gdft_mol *m, const gdft_fmo_opts *op
         in_loc[J] = 1;
         double es = 0.0, ec = 0.0;
         if (fmo_run_subsystem(&thr_job, m, opts->atom_frag, in_loc, 2, emb_q, opts->corr_method, &es, &ec, NULL) != 0) {
-            err_dim = 1;
+            atomic_store_explicit(&err_dim, 1, memory_order_relaxed);
             gdft_arena_free(tmark);
             continue;
         }

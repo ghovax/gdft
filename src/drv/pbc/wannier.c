@@ -8,6 +8,7 @@
 #include "gdft_trc.h"
 #include <math.h>
 #include <string.h>
+#include <stdatomic.h>
 #ifdef _OPENMP
 #include <omp.h>
 #endif
@@ -1241,16 +1242,16 @@ int gdft_wann_interp(const gdft_blas *bl, int nr, int n_wann,
     const int nth = (nthreads > 0) ? nthreads : 1;
     (void)nth;
     const size_t nw2 = 2 * (size_t)n_wann * (size_t)n_wann;
-    int fail = 0;
+    _Atomic int fail = 0;
 
 #ifdef _OPENMP
-#pragma omp parallel for schedule(static) num_threads(nth) reduction(| : fail)
+#pragma omp parallel for schedule(static) num_threads(nth)
 #endif
     for (int iq = 0; iq < nk_q; iq++) {
         const gdft_mark mk = gdft_arena_mark();
         double *hk = gdft_take_zeros(nw2 * sizeof(double));
         if (!hk) {
-            fail = 1;
+            atomic_store_explicit(&fail, 1, memory_order_relaxed);
             gdft_arena_free(mk);
             continue;
         }
@@ -1267,7 +1268,7 @@ int gdft_wann_interp(const gdft_blas *bl, int nr, int n_wann,
         }
         double *vk = vec_out ? (vec_out + (size_t)iq * nw2) : NULL;
         if (gdft_zheev_z(bl, n_wann, hk, eig_out + (size_t)iq * (size_t)n_wann, vk, 1) != 0)
-            fail = 1;
+            atomic_store_explicit(&fail, 1, memory_order_relaxed);
         gdft_arena_free(mk);
     }
     return fail ? -2 : 0;
