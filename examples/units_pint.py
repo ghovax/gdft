@@ -13,7 +13,7 @@ def main() -> None:
     ureg = pint.UnitRegistry()
     ureg.enable_contexts("energy", "spectroscopy", "boltzmann")
 
-    # 1. Duck-typed coordinate quantities (angstrom tuples, nm arrays, and pint.Unit)
+    # Duck-typed coordinate quantities (angstrom tuples, nm arrays, and pint.Unit)
     mol_hcn = gdft.M(
         atom=[
             ("H", (0.0, 0.0, -1.066) * ureg.angstrom),
@@ -42,7 +42,7 @@ def main() -> None:
     assert mf_hcn.converged and mf_hcn_nm.converged and mf_hnc.converged
     assert abs(mf_hcn.e_tot - mf_hcn_nm.e_tot) < 1e-12
 
-    # 2. Duck-typed set_geom_ update in nanometers
+    # Duck-typed set_geom_ update in nanometers
     coords_shifted_nm = mol_hcn.atom_coords(unit=ureg.nm) + np.array(
         [[0.0, 0.0, -0.002], [0.0, 0.0, 0.0], [0.0, 0.0, 0.0]]
     )
@@ -51,7 +51,7 @@ def main() -> None:
         mol_stretched.atom_coords(unit=ureg.nm), coords_shifted_nm, atol=1e-12
     )
 
-    # 3. Duck-typed temperature and pressure quantities in Hessian and RRHO thermo
+    # Duck-typed temperature and pressure quantities in Hessian and RRHO thermo
     hess_pint = mf_hcn.Hessian(
         temp_k=ureg.Quantity(25.0, "degC"),
         press_atm=1.01325 * ureg.bar,
@@ -71,7 +71,7 @@ def main() -> None:
     )
     assert abs(thermo_pint["G_tot"][0] - thermo_raw["G_tot"][0]) < 1e-12
 
-    # 4. External Pint conversions on atomic-unit outputs
+    # External Pint conversions on atomic-unit outputs
     de = float(mf_hnc.e_tot - mf_hcn.e_tot) * ureg.hartree
     de_ev = de.to("eV")
     de_kcal = de.to("kcal/mol")
