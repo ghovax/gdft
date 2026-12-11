@@ -15,7 +15,7 @@ enum {
     _CC_AB_BLK = 16,
     _CC_VVVV_PBLK = 640,
     _CC_R2_AB_BLK = 32,
-    _CC_T_ABLK = 32
+    _CC_T_ABLK = 48
 };
 
 typedef struct {
@@ -2600,37 +2600,50 @@ int gdft_dlpno_cc_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m,
         return -1;
     const gdft_mark am = gdft_arena_mark();
     const int64_t m2 = mo * mo, o2 = o * o, v2 = v * v, ov = o * v;
-    double *c_occ = gdft_take((size_t)(n * o) * sizeof(double));
-    double *l_occ = gdft_take((size_t)(n * o) * sizeof(double));
     double *u_occ = gdft_take((size_t)o2 * sizeof(double));
-    double *bpq = gdft_take((size_t)(nfit * m2) * sizeof(double));
     double *b_oo = gdft_take((size_t)(nfit * o2) * sizeof(double));
     double *b_ov = gdft_take((size_t)(nfit * ov) * sizeof(double));
     double *b_vv = gdft_take((size_t)(nfit * v2) * sizeof(double));
-    if (!c_occ || !l_occ || !u_occ || !bpq || !b_oo || !b_ov || !b_vv) {
+    if (!u_occ || !b_oo || !b_ov || !b_vv) {
         gdft_arena_free(am);
         free(dip);
         return -1;
     }
-    for (int64_t mu = 0; mu < n; mu++)
-        for (int64_t i = 0; i < o; i++)
-            c_occ[mu * o + i] = w->C_f[mu * nmo + core + i];
-    int boys_it = 0;
-    gdft_boys_localize(job->bl, n, o, c_occ, dip, 500, 1.0e-8, l_occ, u_occ, NULL, &boys_it);
-    free(dip);
-    if (gdft_df_bpq(job->bl, job, nfit, n, nmo, core, mo, dfb_cc, w->C_f, bpq) != 0) {
-        gdft_arena_free(am);
-        return -1;
-    }
-    for (int64_t p = 0; p < nfit; p++) {
-        const double *sp = bpq + p * m2;
-        double *doo = b_oo + p * o2, *dov = b_ov + p * ov, *dvv = b_vv + p * v2;
-        for (int64_t i = 0; i < o; i++) {
-            memcpy(doo + i * o, sp + i * mo, (size_t)o * sizeof(double));
-            memcpy(dov + i * v, sp + i * mo + o, (size_t)v * sizeof(double));
+    {
+        const gdft_mark lm = gdft_arena_mark();
+        double *c_occ = gdft_take((size_t)(n * o) * sizeof(double));
+        double *l_occ = gdft_take((size_t)(n * o) * sizeof(double));
+        if (!c_occ || !l_occ) {
+            gdft_arena_free(am);
+            free(dip);
+            return -1;
         }
-        for (int64_t a = 0; a < v; a++)
-            memcpy(dvv + a * v, sp + (o + a) * mo + o, (size_t)v * sizeof(double));
+        for (int64_t mu = 0; mu < n; mu++)
+            for (int64_t i = 0; i < o; i++)
+                c_occ[mu * o + i] = w->C_f[mu * nmo + core + i];
+        int boys_it = 0;
+        gdft_boys_localize(job->bl, n, o, c_occ, dip, 500, 1.0e-8, l_occ, u_occ, NULL, &boys_it);
+        gdft_arena_free(lm);
+    }
+    free(dip);
+    {
+        const gdft_mark bm = gdft_arena_mark();
+        double *bpq = gdft_take((size_t)(nfit * m2) * sizeof(double));
+        if (!bpq || gdft_df_bpq(job->bl, job, nfit, n, nmo, core, mo, dfb_cc, w->C_f, bpq) != 0) {
+            gdft_arena_free(am);
+            return -1;
+        }
+        for (int64_t p = 0; p < nfit; p++) {
+            const double *sp = bpq + p * m2;
+            double *doo = b_oo + p * o2, *dov = b_ov + p * ov, *dvv = b_vv + p * v2;
+            for (int64_t i = 0; i < o; i++) {
+                memcpy(doo + i * o, sp + i * mo, (size_t)o * sizeof(double));
+                memcpy(dov + i * v, sp + i * mo + o, (size_t)v * sizeof(double));
+            }
+            for (int64_t a = 0; a < v; a++)
+                memcpy(dvv + a * v, sp + (o + a) * mo + o, (size_t)v * sizeof(double));
+        }
+        gdft_arena_free(bm);
     }
     const int rc = gdft_dlpno_cc_mo(job->bl, nth, o, v, nfit, b_oo, b_ov, b_vv, u_occ,
         w->eps + core, w->eps + core + o, triples, opts, e_corr, stats);
