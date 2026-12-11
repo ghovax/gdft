@@ -309,66 +309,29 @@ static void bxf(mdl_t *m, const double *x, const double *dq, double *out) {
         return;
     }
     const gdft_mark amark = gdft_arena_mark();
-    double *q = gdft_take((size_t)(3 * nq) * sizeof(double)), *tgt = q + nq, *res = tgt + nq;
-    if (m->natm >= GDFT_TRIC_SPARSE_NATM) {
-        double *dx = gdft_take((size_t)dof * sizeof(double));
-        double *h0 = gdft_take((size_t)dof * sizeof(double));
-        memcpy(out, x, (size_t)dof * sizeof(double));
-        gdft_ic_bmat_tric(m->ic, &m->tric, nq, m->natm, x, q, NULL);
-        for (int i = 0; i < nq; i++)
-            tgt[i] = q[i] + dq[i];
-        double last = 1e30;
-        int done = 0;
-        for (int it = 0; it < BXF_ITERS && !done; it++) {
-            gdft_csr B_csr;
-            if (gdft_ic_bmat_tric_csr(m->ic, &m->tric, nq, m->natm, out, q, &B_csr) != 0)
-                break;
-            q_diff(m, tgt, q, res);
-            if (it)
-                m->bx_int[it - 1] = rms_of(res, nq);
-            gdft_tric_solve_step(&B_csr, out, res, GDFT_TRIC_PCG_TOL, GDFT_TRIC_PCG_MAXIT, dx);
-            gdft_csr_free(&B_csr);
-            for (int i = 0; i < dof; i++)
-                out[i] += dx[i];
-            const double rms = rms_of(dx, dof);
-            m->bx_cart[it] = rms, m->nbx = it + 1;
-            if (it == 0)
-                memcpy(h0, out, (size_t)dof * sizeof(double));
-            done = rms < 1e-6;
-            if (it > 0 && rms > 2.0 * last)
-                break;
-            last = rms;
-        }
-        if (m->nbx) {
-            gdft_ic_bmat_tric(m->ic, &m->tric, nq, m->natm, out, q, NULL);
-            q_diff(m, tgt, q, res);
-            m->bx_int[m->nbx - 1] = rms_of(res, nq);
-        }
-        if (!done && !(last < 1e-4))
-            memcpy(out, h0, (size_t)dof * sizeof(double));
+    double *q = gdft_take((size_t)(3 * nq) * sizeof(double));
+    double *dx = gdft_take((size_t)dof * sizeof(double));
+    double *h0 = gdft_take((size_t)dof * sizeof(double));
+    memcpy(out, x, (size_t)dof * sizeof(double));
+    if (!q || !dx || !h0) {
         gdft_arena_free(amark);
         return;
     }
-    double *b = gdft_take((size_t)nq * (size_t)dof * sizeof(double)), *gi = gdft_take((size_t)(dof * dof) * sizeof(double));
-    double *work = gdft_take((size_t)(3 * dof) * sizeof(double)), *bt = work, *dx = work + dof, *h0 = work + 2 * dof;
-    memcpy(out, x, (size_t)dof * sizeof(double));
+    double *tgt = q + nq, *res = tgt + nq;
     gdft_ic_bmat_tric(m->ic, &m->tric, nq, m->natm, x, q, NULL);
     for (int i = 0; i < nq; i++)
         tgt[i] = q[i] + dq[i];
     double last = 1e30;
     int done = 0;
     for (int it = 0; it < BXF_ITERS && !done; it++) {
-        bmat_pinv(m, out, q, b, gi);
+        gdft_csr B_csr;
+        if (gdft_ic_bmat_tric_csr(m->ic, &m->tric, nq, m->natm, out, q, &B_csr) != 0)
+            break;
         q_diff(m, tgt, q, res);
         if (it)
             m->bx_int[it - 1] = rms_of(res, nq);
-        for (int i = 0; i < dof; i++) {
-            double tot = 0.0;
-            for (int p = 0; p < nq; p++)
-                tot += b[p * dof + i] * res[p];
-            bt[i] = tot;
-        }
-        opt_matmul(dof, dof, 1, gi, bt, dx);
+        gdft_tric_solve_step(&B_csr, out, res, GDFT_TRIC_PCG_TOL, GDFT_TRIC_PCG_MAXIT, dx);
+        gdft_csr_free(&B_csr);
         for (int i = 0; i < dof; i++)
             out[i] += dx[i];
         const double rms = rms_of(dx, dof);
@@ -624,136 +587,158 @@ static int gediis_step(const mdl_t *m, double e_cur, const double *pg, const dou
     return down < 0.0 ? 0 : -1;
 }
 
+/* Unified O(N) sparse TRIC L-BFGS step across all atom counts; returns 0 on success. */
+static int mdl_tric_lbfgs_step(mdl_t *m, const double *x, const double *gx, int update, double w_upd, double trust,
+    double *next, int *clamped, double *pred_out) {
+    const int nq = m->nq;
+    if (!m->lbfgs_s)
+        m->lbfgs_s = calloc((size_t)OPT_LBFGS_M * (size_t)nq, sizeof(double));
+    if (!m->lbfgs_y)
+        m->lbfgs_y = calloc((size_t)OPT_LBFGS_M * (size_t)nq, sizeof(double));
+    if (!m->lbfgs_rho)
+        m->lbfgs_rho = calloc((size_t)OPT_LBFGS_M, sizeof(double));
+    gdft_csr B_csr = { 0 };
+    if (gdft_ic_bmat_tric_csr(m->ic, &m->tric, nq, m->natm, x, m->q, &B_csr) != 0
+        || gdft_tric_project(&B_csr, x, gx, GDFT_TRIC_PCG_TOL, GDFT_TRIC_PCG_MAXIT, m->g) != 0) {
+        gdft_csr_free(&B_csr);
+        return -1;
+    }
+    gdft_csr_free(&B_csr);
+    memcpy(m->pg, m->g, (size_t)nq * sizeof(double));
+    const gdft_mark amark = gdft_arena_mark();
+    double *dq = gdft_take((size_t)nq * sizeof(double));
+    if (!dq) {
+        gdft_arena_free(amark);
+        return -1;
+    }
+    if (update && w_upd > 0.0 && m->lbfgs_s && m->lbfgs_y && m->lbfgs_rho) {
+        double *sk = gdft_take((size_t)nq * sizeof(double));
+        double *yk = gdft_take((size_t)nq * sizeof(double));
+        if (sk && yk) {
+            q_diff(m, m->q, m->q_prev, sk);
+            double ys = 0.0;
+            for (int i = 0; i < nq; i++) {
+                yk[i] = m->g[i] - m->g_prev[i];
+                ys += sk[i] * yk[i];
+            }
+            if (ys > 1e-12) {
+                const int slot = m->lbfgs_head % OPT_LBFGS_M;
+                memcpy(m->lbfgs_s + (size_t)slot * (size_t)nq, sk, (size_t)nq * sizeof(double));
+                memcpy(m->lbfgs_y + (size_t)slot * (size_t)nq, yk, (size_t)nq * sizeof(double));
+                m->lbfgs_rho[slot] = 1.0 / ys;
+                m->lbfgs_head++;
+                if (m->lbfgs_n < OPT_LBFGS_M)
+                    m->lbfgs_n++;
+                m->n_bfgs++;
+            }
+        }
+    }
+    memcpy(dq, m->g, (size_t)nq * sizeof(double));
+    double alpha_lb[OPT_LBFGS_M];
+    const int n_hist = (m->lbfgs_s && m->lbfgs_y && m->lbfgs_rho) ? m->lbfgs_n : 0;
+    for (int k = 0; k < n_hist; k++) {
+        const int slot = (m->lbfgs_head - 1 - k + OPT_LBFGS_M) % OPT_LBFGS_M;
+        const double *sk = m->lbfgs_s + (size_t)slot * (size_t)nq;
+        const double *yk = m->lbfgs_y + (size_t)slot * (size_t)nq;
+        double dot = 0.0;
+        for (int i = 0; i < nq; i++)
+            dot += sk[i] * dq[i];
+        alpha_lb[k] = m->lbfgs_rho[slot] * dot;
+        for (int i = 0; i < nq; i++)
+            dq[i] -= alpha_lb[k] * yk[i];
+    }
+    double gamma = 1.0;
+    if (n_hist > 0) {
+        const int last = (m->lbfgs_head - 1 + OPT_LBFGS_M) % OPT_LBFGS_M;
+        const double *yk = m->lbfgs_y + (size_t)last * (size_t)nq;
+        double yy = 0.0;
+        for (int i = 0; i < nq; i++)
+            yy += yk[i] * yk[i];
+        if (yy > 1e-12 && m->lbfgs_rho[last] > 0.0) {
+            gamma = (1.0 / m->lbfgs_rho[last]) / yy;
+            if (gamma < 0.05)
+                gamma = 0.05;
+            if (gamma > 20.0)
+                gamma = 20.0;
+        }
+    }
+    for (int i = 0; i < nq; i++) {
+        const double hd0 = m->h_diag ? m->h_diag[i] : (m->hess ? m->hess[i * nq + i] : 0.25);
+        const double hdiag = hd0 > 0.05 ? hd0 : 0.25;
+        dq[i] = (n_hist > 0 ? gamma : 1.0) * dq[i] / hdiag;
+    }
+    for (int k = n_hist - 1; k >= 0; k--) {
+        const int slot = (m->lbfgs_head - 1 - k + OPT_LBFGS_M) % OPT_LBFGS_M;
+        const double *sk = m->lbfgs_s + (size_t)slot * (size_t)nq;
+        const double *yk = m->lbfgs_y + (size_t)slot * (size_t)nq;
+        double dot = 0.0;
+        for (int i = 0; i < nq; i++)
+            dot += yk[i] * dq[i];
+        const double beta = m->lbfgs_rho[slot] * dot;
+        for (int i = 0; i < nq; i++)
+            dq[i] += sk[i] * (alpha_lb[k] - beta);
+    }
+    double gdot = 0.0, norm2 = 0.0;
+    for (int i = 0; i < nq; i++) {
+        dq[i] = -dq[i];
+        gdot += m->g[i] * dq[i];
+    }
+    if (gdot >= 0.0) {
+        for (int i = 0; i < nq; i++) {
+            const double hd0 = m->h_diag ? m->h_diag[i] : (m->hess ? m->hess[i * nq + i] : 0.25);
+            const double hdiag = hd0 > 0.05 ? hd0 : 0.25;
+            dq[i] = -m->g[i] / hdiag;
+        }
+    }
+    for (int i = 0; i < nq; i++)
+        norm2 += dq[i] * dq[i];
+    const double snrm = sqrt(norm2);
+    if (clamped)
+        *clamped = (snrm > trust);
+    const double sc = (snrm > trust && snrm > 1e-15) ? (trust / snrm) : 1.0;
+    m->scale = sc;
+    for (int i = 0; i < nq; i++)
+        dq[i] *= sc;
+    memcpy(m->dq, dq, (size_t)nq * sizeof(double));
+    double de = 0.0;
+    for (int i = 0; i < nq; i++) {
+        const double hd0 = m->h_diag ? m->h_diag[i] : (m->hess ? m->hess[i * nq + i] : 0.25);
+        const double hdiag = hd0 > 0.05 ? hd0 : 0.25;
+        de += m->g[i] * dq[i] + 0.5 * hdiag * dq[i] * dq[i];
+    }
+    m->pred = de;
+    bxf(m, x, dq, next);
+    memcpy(m->q_prev, m->q, (size_t)nq * sizeof(double));
+    memcpy(m->g_prev, m->g, (size_t)nq * sizeof(double));
+    gdft_arena_free(amark);
+    *pred_out = de;
+    return 0;
+}
+
 /* One rational-function step from x with Cartesian gradient gx: writes the new Cartesians and returns the energy
  * change the quadratic model predicts. */
 double mdl_step(mdl_t *m, const double *x, const double *gx, double e_cur, int update, double w_upd, int ts, double trust,
     double gdiis_gmax, double *next, int *clamped) {
     GDFT_SPAN_FN("drv");
     const int dof = m->dof, nq = m->nq, na = nq + 1;
-    const gdft_mark amark = gdft_arena_mark();
-    /* Genuine O(N) sparse TRIC L-BFGS path: zero dense bmat_pinv, zero O(nq^2) hess/proj/curv/aug, zero gdft_eigh. */
-    if (m->ic && !ts && m->natm >= GDFT_TRIC_SPARSE_NATM) {
-        gdft_csr B_csr = { 0 };
-        if (gdft_ic_bmat_tric_csr(m->ic, &m->tric, nq, m->natm, x, m->q, &B_csr) == 0
-            && gdft_tric_project(&B_csr, x, gx, GDFT_TRIC_PCG_TOL, GDFT_TRIC_PCG_MAXIT, m->g) == 0) {
-            /* Update O(m * nq) L-BFGS two-loop history when a previous step is available */
-            if (update && w_upd > 0.0 && m->lbfgs_s && m->lbfgs_y && m->lbfgs_rho) {
-                double *sk = gdft_take((size_t)nq * sizeof(double));
-                double *yk = gdft_take((size_t)nq * sizeof(double));
-                q_diff(m, m->q, m->q_prev, sk);
-                double ys = 0.0;
-                for (int i = 0; i < nq; i++) {
-                    yk[i] = m->g[i] - m->g_prev[i];
-                    ys += sk[i] * yk[i];
-                }
-                if (ys > 1e-12) {
-                    const int slot = m->lbfgs_head % OPT_LBFGS_M;
-                    memcpy(m->lbfgs_s + (size_t)slot * (size_t)nq, sk, (size_t)nq * sizeof(double));
-                    memcpy(m->lbfgs_y + (size_t)slot * (size_t)nq, yk, (size_t)nq * sizeof(double));
-                    m->lbfgs_rho[slot] = 1.0 / ys;
-                    m->lbfgs_head++;
-                    if (m->lbfgs_n < OPT_LBFGS_M)
-                        m->lbfgs_n++;
-                    m->n_bfgs++;
-                }
-            }
-            /* Compute preconditioned L-BFGS step dq = -H_k^{-1} g_q in O(m * nq) */
-            double *dq = gdft_take((size_t)nq * sizeof(double));
-            double *dx = gdft_take_zeros((size_t)dof * sizeof(double));
-            memcpy(dq, m->g, (size_t)nq * sizeof(double));
-            double alpha_lb[OPT_LBFGS_M];
-            const int n_hist = (m->lbfgs_s && m->lbfgs_y && m->lbfgs_rho) ? m->lbfgs_n : 0;
-            for (int k = 0; k < n_hist; k++) {
-                const int slot = (m->lbfgs_head - 1 - k + OPT_LBFGS_M) % OPT_LBFGS_M;
-                const double *sk = m->lbfgs_s + (size_t)slot * (size_t)nq;
-                const double *yk = m->lbfgs_y + (size_t)slot * (size_t)nq;
-                double dot = 0.0;
-                for (int i = 0; i < nq; i++)
-                    dot += sk[i] * dq[i];
-                alpha_lb[k] = m->lbfgs_rho[slot] * dot;
-                for (int i = 0; i < nq; i++)
-                    dq[i] -= alpha_lb[k] * yk[i];
-            }
-            double gamma = 1.0;
-            if (n_hist > 0) {
-                const int last = (m->lbfgs_head - 1 + OPT_LBFGS_M) % OPT_LBFGS_M;
-                const double *yk = m->lbfgs_y + (size_t)last * (size_t)nq;
-                double yy = 0.0;
-                for (int i = 0; i < nq; i++)
-                    yy += yk[i] * yk[i];
-                if (yy > 1e-12 && m->lbfgs_rho[last] > 0.0) {
-                    gamma = (1.0 / m->lbfgs_rho[last]) / yy;
-                    if (gamma < 0.05) gamma = 0.05;
-                    if (gamma > 20.0) gamma = 20.0;
-                }
-            }
-            for (int i = 0; i < nq; i++) {
-                const double hd0 = m->h_diag ? m->h_diag[i] : (m->hess ? m->hess[i * nq + i] : 0.25);
-                const double hdiag = hd0 > 0.05 ? hd0 : 0.25;
-                dq[i] = (n_hist > 0 ? gamma : 1.0) * dq[i] / hdiag;
-            }
-            for (int k = n_hist - 1; k >= 0; k--) {
-                const int slot = (m->lbfgs_head - 1 - k + OPT_LBFGS_M) % OPT_LBFGS_M;
-                const double *sk = m->lbfgs_s + (size_t)slot * (size_t)nq;
-                const double *yk = m->lbfgs_y + (size_t)slot * (size_t)nq;
-                double dot = 0.0;
-                for (int i = 0; i < nq; i++)
-                    dot += yk[i] * dq[i];
-                const double beta = m->lbfgs_rho[slot] * dot;
-                for (int i = 0; i < nq; i++)
-                    dq[i] += sk[i] * (alpha_lb[k] - beta);
-            }
-            double gdot = 0.0, norm2 = 0.0;
-            for (int i = 0; i < nq; i++) {
-                dq[i] = -dq[i];
-                gdot += m->g[i] * dq[i];
-            }
-            /* Safeguard descent direction */
-            if (gdot >= 0.0) {
-                for (int i = 0; i < nq; i++) {
-                    const double hd0 = m->h_diag ? m->h_diag[i] : (m->hess ? m->hess[i * nq + i] : 0.25);
-                    const double hdiag = hd0 > 0.05 ? hd0 : 0.25;
-                    dq[i] = -m->g[i] / hdiag;
-                }
-            }
-            for (int i = 0; i < nq; i++)
-                norm2 += dq[i] * dq[i];
-            const double snrm = sqrt(norm2);
-            if (clamped) *clamped = (snrm > trust);
-            const double sc = (snrm > trust && snrm > 1e-15) ? (trust / snrm) : 1.0;
-            for (int i = 0; i < nq; i++) dq[i] *= sc;
-            /* Sparse transpose back-projection dx = B_csr^T dq (O(nnz)) */
-            for (int i = 0; i < nq; i++) {
-                for (int64_t p = B_csr.row_ptr[i]; p < B_csr.row_ptr[i + 1]; p++) {
-                    const int64_t j = B_csr.col_idx[p];
-                    if (j >= 0 && j < dof) dx[j] += B_csr.val[p] * dq[i];
-                }
-            }
-            double xnorm = 0.0;
-            for (int j = 0; j < dof; j++) xnorm += dx[j] * dx[j];
-            xnorm = sqrt(xnorm);
-            const double xsc = (xnorm > trust && xnorm > 1e-15) ? (trust / xnorm) : 1.0;
-            for (int j = 0; j < dof; j++) next[j] = x[j] + xsc * dx[j];
-            double de = 0.0;
-            for (int i = 0; i < nq; i++) {
-                const double hd0 = m->h_diag ? m->h_diag[i] : (m->hess ? m->hess[i * nq + i] : 0.25);
-                const double hdiag = hd0 > 0.05 ? hd0 : 0.25;
-                const double dqi = xsc * dq[i];
-                de += m->g[i] * dqi + 0.5 * hdiag * dqi * dqi;
-            }
-            memcpy(m->q_prev, m->q, (size_t)nq * sizeof(double));
-            memcpy(m->g_prev, m->g, (size_t)nq * sizeof(double));
-            gdft_csr_free(&B_csr);
-            gdft_arena_free(amark);
+    if (m->ic && !ts) {
+        double de = 0.0;
+        if (mdl_tric_lbfgs_step(m, x, gx, update, w_upd, trust, next, clamped, &de) == 0)
             return de;
-        }
-        gdft_csr_free(&B_csr);
     }
+    const gdft_mark amark = gdft_arena_mark();
     double *b = gdft_take((size_t)nq * (size_t)dof * sizeof(double)), *gi = gdft_take((size_t)(dof * dof) * sizeof(double));
     double *bgi = gdft_take((size_t)nq * (size_t)dof * sizeof(double));
     double *proj = gdft_take((size_t)nq * (size_t)nq * sizeof(double)), *tmp = gdft_take((size_t)nq * (size_t)nq * sizeof(double));
     double *curv = gdft_take((size_t)nq * (size_t)nq * sizeof(double)), *aug = gdft_take((size_t)na * (size_t)na * sizeof(double));
     double *vec = gdft_take((size_t)(5 * na) * sizeof(double));
+    if (!b || !gi || !bgi || !proj || !tmp || !curv || !aug || !vec) {
+        memcpy(next, x, (size_t)dof * sizeof(double));
+        if (clamped)
+            *clamped = 0;
+        gdft_arena_free(amark);
+        return 0.0;
+    }
     double *w = vec, *pg = vec + na, *s = vec + 2 * na, *hs = vec + 3 * na, *s_diis = vec + 4 * na;
     bmat_pinv(m, x, m->q, b, gi);
     opt_matmul(nq, dof, dof, b, gi, bgi);

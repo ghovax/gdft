@@ -233,20 +233,20 @@ class AFQMC:
             "psi_b": None if psi_b is None else np.ascontiguousarray(psi_b, dtype=np.float64),
         }
 
-    def _make_c_in(self, cache: dict[str, Any]) -> tuple[ffi.gdft_afqmc_in, list[Any]]:
+    def _make_c_in(self, mo_ints: dict[str, Any]) -> tuple[ffi.gdft_afqmc_in, list[Any]]:
         """Populate ``gdft_afqmc_in`` and return keep-alive references for C pointers."""
         cin = ffi.gdft_afqmc_in()
-        keep: list[Any] = [cache["h1"], cache["chol_re"]]
-        cin.nmo = cache["nmo"]
-        cin.nchol = cache["nchol"]
-        cin.na = cache["na"]
-        cin.nb = cache["nb"]
-        cin.enuc = cache["enuc"]
-        cin.h1 = ptr_double(cache["h1"])
-        cin.chol_re = ptr_double(cache["chol_re"])
-        if cache["chol_im"] is not None:
-            keep.append(cache["chol_im"])
-            cin.chol_im = ptr_double(cache["chol_im"])
+        keep: list[Any] = [mo_ints["h1"], mo_ints["chol_re"]]
+        cin.nmo = mo_ints["nmo"]
+        cin.nchol = mo_ints["nchol"]
+        cin.na = mo_ints["na"]
+        cin.nb = mo_ints["nb"]
+        cin.enuc = mo_ints["enuc"]
+        cin.h1 = ptr_double(mo_ints["h1"])
+        cin.chol_re = ptr_double(mo_ints["chol_re"])
+        if mo_ints["chol_im"] is not None:
+            keep.append(mo_ints["chol_im"])
+            cin.chol_im = ptr_double(mo_ints["chol_im"])
         else:
             cin.chol_im = None
 
@@ -261,11 +261,11 @@ class AFQMC:
             cin.det_c = ptr_double(self.det_c)
         else:
             cin.n_det = 1
-            keep.append(cache["psi_a"])
-            cin.psi_a = ptr_double(cache["psi_a"])
-            if cache["psi_b"] is not None:
-                keep.append(cache["psi_b"])
-                cin.psi_b = ptr_double(cache["psi_b"])
+            keep.append(mo_ints["psi_a"])
+            cin.psi_a = ptr_double(mo_ints["psi_a"])
+            if mo_ints["psi_b"] is not None:
+                keep.append(mo_ints["psi_b"])
+                cin.psi_b = ptr_double(mo_ints["psi_b"])
             else:
                 cin.psi_b = None
             cin.det_a = None
@@ -319,9 +319,9 @@ class AFQMC:
             Pair ``(e_local, overlap)`` where ``e_local`` is in Hartree.
         """
         lib = require_lib_gdft()
-        cache = self._build_integrals()
-        cin, keep = self._make_c_in(cache)
-        nmo, na, nb = cache["nmo"], cache["na"], cache["nb"]
+        mo_ints = self._build_integrals()
+        cin, keep = self._make_c_in(mo_ints)
+        nmo, na, nb = mo_ints["nmo"], mo_ints["na"], mo_ints["nb"]
 
         if phi_a is None:
             if self.det_c is not None:
@@ -330,7 +330,7 @@ class AFQMC:
                 for i in range(na):
                     pa[int(self.det_a[d0, i]), i] = 1.0
             else:
-                pa = cache["psi_a"]
+                pa = mo_ints["psi_a"]
         else:
             pa = np.asarray(phi_a)
 
@@ -340,8 +340,8 @@ class AFQMC:
                 pb = np.zeros((nmo, nb), dtype=np.float64)
                 for i in range(nb):
                     pb[int(self.det_b[d0, i]), i] = 1.0
-            elif cache["psi_b"] is not None:
-                pb = cache["psi_b"]
+            elif mo_ints["psi_b"] is not None:
+                pb = mo_ints["psi_b"]
             else:
                 pb = pa
         else:
@@ -381,8 +381,8 @@ class AFQMC:
             Pair ``(e_tot, e_err)`` giving the block-averaged total energy and standard error in Ha.
         """
         lib = require_lib_gdft()
-        cache = self._build_integrals()
-        cin, keep = self._make_c_in(cache)
+        mo_ints = self._build_integrals()
+        cin, keep = self._make_c_in(mo_ints)
         cfg = self._make_c_cfg(lib)
 
         blocks = np.zeros(self.n_blocks, dtype=np.float64)

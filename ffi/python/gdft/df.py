@@ -12,7 +12,7 @@ from typing import Any
 import numpy as np
 
 from . import _ffi as ffi
-from ._intor import build_df_factors
+from ._intor import _df_reconstruct_c11, build_df_factors
 from .errors import GDFTValidationError
 from .gto import Mole
 
@@ -45,11 +45,13 @@ class DF:
         return int(self._cderi.shape[0])
 
     def get_eri(self) -> np.ndarray:
-        """Reconstruct the 4-center ERI tensor (nao, nao, nao, nao) from DF factors."""
+        """Reconstruct the 4-center ERI tensor (nao, nao, nao, nao) from DF factors via compiled C11 BLAS-3."""
         if self._cderi is None:
             self.build()
         assert self._cderi is not None
-        return np.einsum("pij,pkl->ijkl", self._cderi, self._cderi, optimize=True)
+        facs = np.ascontiguousarray(self._cderi, dtype=np.float64)
+        nfit, nao = int(facs.shape[0]), int(facs.shape[1])
+        return _df_reconstruct_c11(self.mol, facs, nfit, nao, 0, nao, 0, nao, 0, nao, 0, nao)
 
     def get_jk(
         self,
@@ -58,30 +60,41 @@ class DF:
         with_j: bool = True,
         with_k: bool = True,
     ) -> tuple[np.ndarray | None, np.ndarray | None]:
-        """Compute Coulomb J and/or exchange K matrices from C11 DF factors."""
+        """Compute Coulomb J and/or exchange K matrices from C11 DF factors via BLAS-3 contractions."""
         del hermi
         if self._cderi is None:
             self.build()
         assert self._cderi is not None
-        facs = self._cderi
-        d = np.asarray(dm, dtype=np.float64)
+        facs = np.ascontiguousarray(self._cderi, dtype=np.float64)
+        naux, nao = int(facs.shape[0]), int(facs.shape[1])
+        d = np.ascontiguousarray(dm, dtype=np.float64)
+        if d.ndim not in (2, 3):
+            raise GDFTValidationError("dm must have 2 or 3 dimensions", code=ffi.GDFT_ERR_PARAM, field="dm")
+        if not with_j and not with_k:
+            return None, None
+        facs_2d = facs.reshape(naux, nao * nao)
         if d.ndim == 2:
-            vj = np.einsum("pij,pkl,kl->ij", facs, facs, d, optimize=True) if with_j else None
-            vk = np.einsum("pik,pjl,kl->ij", facs, facs, d, optimize=True) if with_k else None
+            vj = ((facs_2d @ d.reshape(nao * nao)) @ facs_2d).reshape(nao, nao) if with_j else None
+            if with_k:
+                tmp = (facs.reshape(naux * nao, nao) @ d).reshape(naux, nao, nao)
+                tmp_i = np.ascontiguousarray(tmp.transpose(1, 0, 2)).reshape(nao, naux * nao)
+                facs_j = np.ascontiguousarray(facs.transpose(1, 0, 2)).reshape(nao, naux * nao)
+                vk = tmp_i @ facs_j.T
+            else:
+                vk = None
             return vj, vk
-        if d.ndim == 3:
-            vj = (
-                np.stack([np.einsum("pij,pkl,kl->ij", facs, facs, d[s], optimize=True) for s in range(d.shape[0])])
-                if with_j
-                else None
-            )
-            vk = (
-                np.stack([np.einsum("pik,pjl,kl->ij", facs, facs, d[s], optimize=True) for s in range(d.shape[0])])
-                if with_k
-                else None
-            )
-            return vj, vk
-        raise GDFTValidationError("dm must have 2 or 3 dimensions", code=ffi.GDFT_ERR_PARAM, field="dm")
+        ndm = int(d.shape[0])
+        vj = ((d.reshape(ndm, nao * nao) @ facs_2d.T) @ facs_2d).reshape(ndm, nao, nao) if with_j else None
+        if with_k:
+            facs_m = facs.reshape(naux * nao, nao)
+            facs_jt = np.ascontiguousarray(facs.transpose(1, 0, 2)).reshape(nao, naux * nao).T
+            vk = np.empty((ndm, nao, nao), dtype=np.float64)
+            for s in range(ndm):
+                tmp = (facs_m @ d[s]).reshape(naux, nao, nao)
+                vk[s] = np.ascontiguousarray(tmp.transpose(1, 0, 2)).reshape(nao, naux * nao) @ facs_jt
+        else:
+            vk = None
+        return vj, vk
 
     def to_dict(self) -> dict[str, Any]:
         """Serialize density-fitting configuration and auxiliary dimension to a plain dictionary."""

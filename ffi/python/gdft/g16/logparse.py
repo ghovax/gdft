@@ -35,7 +35,7 @@ _RE_FCHK_SCALAR = re.compile(r"^(.{40,43}?)\s+([IRCL])\s+(.+)$")
 _RE_FCHK_ARR = re.compile(r"^(.{40,43}?)\s+([IRCL])\s+N=\s*(\d+)\s*$")
 
 
-def _to_float(tok: str) -> float:
+def _parse_float(tok: str) -> float:
     """Parse a Fortran-style floating-point token (allowing D/d exponents)."""
     return float(tok.replace("D", "E").replace("d", "e"))
 
@@ -111,16 +111,16 @@ def _parse_single_log_job(
 
         m = _RE_SCF.search(ln)
         if m:
-            energies.append({"label": m.group(1).strip(), "energy": _to_float(m.group(2))})
+            energies.append({"label": m.group(1).strip(), "energy": _parse_float(m.group(2))})
         m = _RE_MP2.search(ln)
         if m:
-            energies.append({"label": "EUMP2", "energy": _to_float(m.group(1))})
+            energies.append({"label": "EUMP2", "energy": _parse_float(m.group(1))})
         m = _RE_CCSD.search(ln)
         if m:
-            energies.append({"label": "RCCSD", "energy": _to_float(m.group(1))})
+            energies.append({"label": "RCCSD", "energy": _parse_float(m.group(1))})
         m = _RE_CCSDT.search(ln)
         if m:
-            energies.append({"label": "CCSD(T)", "energy": _to_float(m.group(1))})
+            energies.append({"label": "CCSD(T)", "energy": _parse_float(m.group(1))})
 
         mf = _RE_FREQ.match(ln)
         if mf:
@@ -152,7 +152,7 @@ def _parse_single_log_job(
 
         mdiel = _RE_DIEL.search(ln)
         if mdiel:
-            dielectric = _to_float(mdiel.group(1))
+            dielectric = _parse_float(mdiel.group(1))
 
         if "SCF GIAO Magnetic shielding tensor (ppm):" in ln:
             nmr_rows: list[dict[str, Any]] = []
@@ -165,7 +165,7 @@ def _parse_single_log_job(
                         {
                             "atom_index": int(mn.group(1)),
                             "symbol": mn.group(2),
-                            "isotropic_ppm": _to_float(mn.group(3)),
+                            "isotropic_ppm": _parse_float(mn.group(3)),
                         }
                     )
                     j += 1
@@ -206,7 +206,7 @@ def _parse_single_log_job(
                             try:
                                 int(parts[0])
                                 int(parts[1])
-                                vecs.append([_to_float(parts[2]), _to_float(parts[3]), _to_float(parts[4])])
+                                vecs.append([_parse_float(parts[2]), _parse_float(parts[3]), _parse_float(parts[4])])
                             except ValueError:
                                 break
                     if vecs:
@@ -522,7 +522,7 @@ def parse_fchk(text: str) -> dict[str, Any]:
                 if kind == "I":
                     out[key] = int(val_s)
                 elif kind == "R":
-                    out[key] = _to_float(val_s)
+                    out[key] = _parse_float(val_s)
                 elif kind == "L":
                     out[key] = val_s.upper() == "T"
                 else:
