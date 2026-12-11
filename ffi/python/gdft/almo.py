@@ -14,20 +14,10 @@ import numpy as np
 
 from . import _ffi as ffi
 from ._bridge import require_lib_gdft
-from ._intor import get_blas_ptr
+from ._intor import default_blas_ptr
 from .ad import _c_job_mf
 from .errors import GDFTValidationError, check_rc
-from .gto import Mole
 from .scf import _resolve_nthreads, _SCFBase
-
-_BLAS_CACHE: Any = None
-
-
-def _blas_ptr() -> ctypes.POINTER(ffi.gdft_blas):
-    global _BLAS_CACHE
-    if _BLAS_CACHE is None:
-        _BLAS_CACHE = get_blas_ptr(Mole(atom="H 0 0 0", basis="sto-3g", spin=1).build())
-    return ctypes.cast(_BLAS_CACHE, ctypes.POINTER(ffi.gdft_blas))
 
 
 def _as_f64_ptr(arr: np.ndarray) -> ctypes.POINTER(ctypes.c_double):
@@ -568,7 +558,7 @@ class ETSNOCV:
             )
 
         lib = require_lib_gdft()
-        blas_ptr = _blas_ptr()
+        blas_ptr = default_blas_ptr()
         npairs = nao // 2
         nocv_eig = np.empty(nao, dtype=np.float64)
         nocv_vec = np.empty((nao, nao), dtype=np.float64)

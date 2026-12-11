@@ -659,7 +659,6 @@ _Adc2Cfg = ffi.gdft_adc2_cfg
 
 
 _SOC_MODES = {"bp1e": 0, "zeff": 1, "somf": 2}
-_CINT_P1VXP1_CACHE: dict[bool, int] = {}
 
 
 def _bind_adc_soc() -> Any:
@@ -915,6 +914,7 @@ def td_xy(
     triplet: bool = False,
     tda: bool = True,
     frozen: int = 0,
+    conv_tol: float | None = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray | None, np.ndarray]:
     """Solve closed-shell TDA or RPA/TDDFT roots in C11 and return (energies_ha, X, Y, mo_coeff)."""
     from ._intor import _init_c_job
@@ -925,34 +925,47 @@ def td_xy(
     from .scf import _resolve_nthreads
 
     job, _kj, _kb, _ka = _init_c_job(mol)
-    job.nthreads = max(_resolve_nthreads(getattr(mf, "nthreads", 0)), 1)
-    if job.td_tol <= 0.0 or job.td_tol > 1e-12:
-        job.td_tol = 1e-12
-    nocc = mol.nelectron // 2
-    nmo = int(mf.mo_coeff.shape[1]) if mf.mo_coeff is not None else int(mol.nao)
-    o_act = nocc - int(frozen)
-    nvirt = nmo - nocc
-    ns = min(int(nstates), o_act * nvirt)
-    exc = np.zeros(ns, dtype=np.float64)
-    x_arr = np.zeros((ns, o_act, nvirt), dtype=np.float64)
-    y_arr = None if tda else np.zeros((ns, o_act, nvirt), dtype=np.float64)
-    c_mo_out = np.zeros((int(mol.nao), nmo), dtype=np.float64)
-    n_out = ctypes.c_int(0)
-    lib = _bind_adc_soc()
-    rc = lib.gdft_td_xy_run(
-        ctypes.byref(job),
-        ns,
-        1 if triplet else 0,
-        0 if tda else 1,
-        int(frozen),
-        exc.ctypes.data_as(_C_DBL_P),
-        x_arr.ctypes.data_as(_C_DBL_P),
-        y_arr.ctypes.data_as(_C_DBL_P) if y_arr is not None else ctypes.cast(0, _C_DBL_P),
-        c_mo_out.ctypes.data_as(_C_DBL_P),
-        ctypes.byref(n_out),
-    )
-    if rc != 0:
-        raise GDFTValidationError(f"gdft_td_xy_run failed with rc={rc}", code=rc, field="td_xy")
+    try:
+        job.nthreads = max(_resolve_nthreads(getattr(mf, "nthreads", 0)), 1)
+        tol = conv_tol
+        if tol is None:
+            mf_td_conv = float(getattr(mf, "td_conv", 0.0) or 0.0)
+            if mf_td_conv > 0.0:
+                tol = mf_td_conv
+            else:
+                mf_conv_tol = float(getattr(mf, "conv_tol", 0.0) or 0.0)
+                if mf_conv_tol > 0.0:
+                    tol = mf_conv_tol
+        if tol is not None and float(tol) > 0.0:
+            job.td_tol = float(tol)
+            job.td_conv = float(tol)
+        nocc = mol.nelectron // 2
+        nmo = int(mf.mo_coeff.shape[1]) if mf.mo_coeff is not None else int(mol.nao)
+        o_act = nocc - int(frozen)
+        nvirt = nmo - nocc
+        ns = min(int(nstates), o_act * nvirt)
+        exc = np.zeros(ns, dtype=np.float64)
+        x_arr = np.zeros((ns, o_act, nvirt), dtype=np.float64)
+        y_arr = None if tda else np.zeros((ns, o_act, nvirt), dtype=np.float64)
+        c_mo_out = np.zeros((int(mol.nao), nmo), dtype=np.float64)
+        n_out = ctypes.c_int(0)
+        lib = _bind_adc_soc()
+        rc = lib.gdft_td_xy_run(
+            ctypes.byref(job),
+            ns,
+            1 if triplet else 0,
+            0 if tda else 1,
+            int(frozen),
+            exc.ctypes.data_as(_C_DBL_P),
+            x_arr.ctypes.data_as(_C_DBL_P),
+            y_arr.ctypes.data_as(_C_DBL_P) if y_arr is not None else ctypes.cast(0, _C_DBL_P),
+            c_mo_out.ctypes.data_as(_C_DBL_P),
+            ctypes.byref(n_out),
+        )
+        if rc != 0:
+            raise GDFTValidationError(f"gdft_td_xy_run failed with rc={rc}", code=rc, field="td_xy")
+    finally:
+        _kb.gdft_func_close(_kj)
     k = int(n_out.value)
     return exc[:k], x_arr[:k], (y_arr[:k] if y_arr is not None else None), c_mo_out
 

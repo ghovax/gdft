@@ -135,6 +135,8 @@ class _SCFBase:
         marij_ovlp_max: float = 0.0,
         marij_mp_fac: float = 0.0,
         marij_ws: tuple[float, ...] | None = None,
+        lin_dep_tol: float = 0.0,
+        orth_tol: float = 0.0,
     ) -> None:
         """Initialize a mean-field driver for ``mol`` with optional solver overrides.
 
@@ -169,6 +171,8 @@ class _SCFBase:
         self.dfit_grad_tol: float = float(dfit_grad_tol)
         self.cosx_screen_tol: float = float(cosx_screen_tol)
         self.becke_cut: float = float(becke_cut)
+        self.lin_dep_tol: float = float(lin_dep_tol)
+        self.orth_tol: float = float(orth_tol)
         self.qc: bool = False
         self.fermi: float = 0.0
         self.level_shift: float = float(scf_vshift)
@@ -382,6 +386,10 @@ class _SCFBase:
         cfg.dfit_grad_tol = float(self.dfit_grad_tol)
         cfg.cosx_screen_tol = float(self.cosx_screen_tol)
         cfg.becke_cut = float(self.becke_cut)
+        if self.lin_dep_tol > 0.0 and hasattr(cfg, "lin_dep_tol"):
+            cfg.lin_dep_tol = float(self.lin_dep_tol)
+        if self.orth_tol > 0.0 and hasattr(cfg, "orth_tol"):
+            cfg.orth_tol = float(self.orth_tol)
         return cfg, keep
 
     @property
@@ -459,6 +467,10 @@ class _SCFBase:
             job.cosx_screen_tol = float(self.cosx_screen_tol)
         if self.becke_cut > 0.0:
             job.becke_cut = float(self.becke_cut)
+        if self.lin_dep_tol > 0.0 and hasattr(job, "lin_dep_tol"):
+            job.lin_dep_tol = float(self.lin_dep_tol)
+        if self.orth_tol > 0.0 and hasattr(job, "orth_tol"):
+            job.orth_tol = float(self.orth_tol)
         if self.scf_grid_grad_min > 0.0:
             job.scf_grid_grad_min = float(self.scf_grid_grad_min)
         if self.scf_grid_grad_rel > 0.0:
@@ -2195,9 +2207,17 @@ def _frac_occ(mf: _SCFBase, tol: float = 1e-3) -> _SCFBase:
 
 
 def _remove_linear_dep_(mf: _SCFBase, threshold: float = 1e-8, lindep: float = 1e-10) -> _SCFBase:
-    """Return mf configured with canonical linear-dependence removal (handled in C11 gdft_scf_orth_d)."""
-    del threshold, lindep
-    return mf._clone_cfg()
+    """Return mf configured with canonical linear-dependence removal cutoffs."""
+    orth_tol = float(threshold)
+    lin_dep_tol = float(lindep)
+    if orth_tol <= 0.0:
+        raise GDFTValidationError("threshold must be positive", code=ffi.GDFT_ERR_PARAM, field="threshold")
+    if lin_dep_tol <= 0.0:
+        raise GDFTValidationError("lindep must be positive", code=ffi.GDFT_ERR_PARAM, field="lindep")
+    clone = mf._clone_cfg()
+    clone.orth_tol = orth_tol
+    clone.lin_dep_tol = lin_dep_tol
+    return clone
 
 
 addons = SimpleNamespace(

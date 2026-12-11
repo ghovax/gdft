@@ -210,9 +210,40 @@ def mol_nao(mol: Mole, *, cart: bool | None = None) -> int:
     return _build_cint_tables(mol, cart=cart).nao
 
 
+_DEFAULT_BLAS_PTR: Any = None
+
+
 def get_blas_ptr(mol: Mole) -> Any:
     """Return the static C gdft_blas* table pointer initialized by libgdft."""
-    return _build_cint_tables(mol).bl
+    global _DEFAULT_BLAS_PTR
+    bl = _build_cint_tables(mol).bl
+    if _DEFAULT_BLAS_PTR is None and bl:
+        _DEFAULT_BLAS_PTR = ctypes.cast(bl, ctypes.POINTER(ffi.gdft_blas))
+    return bl
+
+
+def default_blas_ptr() -> ctypes.POINTER(ffi.gdft_blas):
+    """Return the shared static C gdft_blas* table pointer without per-module dummy Mole builds."""
+    global _DEFAULT_BLAS_PTR
+    if _DEFAULT_BLAS_PTR is not None:
+        return _DEFAULT_BLAS_PTR
+    lib = require_lib_gdft()
+    if hasattr(lib, "gdft_default_blas"):
+        fn = lib.gdft_default_blas
+        fn.argtypes = []
+        fn.restype = ctypes.POINTER(ffi.gdft_blas)
+        ptr = fn()
+        if ptr:
+            _DEFAULT_BLAS_PTR = ptr
+            return _DEFAULT_BLAS_PTR
+    from .gto import Mole
+
+    job, fn_handle, lib, _keep = _init_c_job(Mole(atom="H 0 0 0", basis="sto-3g", spin=1).build())
+    try:
+        _DEFAULT_BLAS_PTR = ctypes.cast(job.bl, ctypes.POINTER(ffi.gdft_blas))
+    finally:
+        lib.gdft_func_close(fn_handle)
+    return _DEFAULT_BLAS_PTR
 
 
 _INTOR_MAP: dict[str, tuple[str, int, int]] = {
@@ -852,6 +883,7 @@ def build_df_factors(
 __all__ = [
     "_GdftMol",
     "build_df_factors",
+    "default_blas_ptr",
     "eval_gto_c11",
     "eval_intor",
     "eval_intor_by_shell",

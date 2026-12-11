@@ -12,7 +12,7 @@ import numpy as np
 
 from . import _ffi as ffi
 from ._bridge import require_lib_gdft
-from ._intor import get_blas_ptr
+from ._intor import default_blas_ptr, get_blas_ptr
 from ._units import AU_DEBYE as DEBYE_PER_AU
 from .errors import GDFTError, GDFTValidationError
 from .gto import Mole
@@ -218,7 +218,6 @@ _XtbRes = ffi.gdft_xtb_res
 
 
 _XTB_FN: Any = None
-_XTB_BLAS_PTR: Any = None
 
 
 def _get_xtb_fn() -> Any:
@@ -239,13 +238,6 @@ def _get_xtb_fn() -> Any:
         ]
         _XTB_FN = fn
     return _XTB_FN
-
-
-def _get_xtb_blas() -> Any:
-    global _XTB_BLAS_PTR
-    if _XTB_BLAS_PTR is None:
-        _XTB_BLAS_PTR = get_blas_ptr(Mole(atom="H 0 0 0", basis="sto-3g", spin=1).build())
-    return _XTB_BLAS_PTR
 
 
 class _GFN2XTBGradients:
@@ -435,7 +427,7 @@ class GFN2XTB:
 
     def _run_c(self, *, need_grad: bool = False) -> float:
         fn = _get_xtb_fn()
-        bl = _get_xtb_blas()
+        bl = default_blas_ptr()
         natm = int(self.mol.natm)
         z = np.ascontiguousarray(self.mol.atom_charges(), dtype=np.int32)
         xyz = np.ascontiguousarray(self.mol.atom_coords(unit="Bohr"), dtype=np.float64)

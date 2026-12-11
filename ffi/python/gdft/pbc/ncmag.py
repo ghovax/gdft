@@ -16,19 +16,8 @@ import numpy as np
 
 from .. import _ffi as ffi
 from .._bridge import require_lib_gdft
-from .._intor import get_blas_ptr
+from .._intor import default_blas_ptr
 from ..errors import GDFTValidationError, check_rc
-from ..gto import Mole
-
-_BLAS_CACHE: Any = None
-
-
-def _blas_ptr() -> ctypes.POINTER(ffi.gdft_blas):
-    global _BLAS_CACHE
-    if _BLAS_CACHE is None:
-        _BLAS_CACHE = get_blas_ptr(Mole(atom="H 0 0 0", basis="sto-3g", spin=1).build())
-    return ctypes.cast(_BLAS_CACHE, ctypes.POINTER(ffi.gdft_blas))
-
 
 SPIRAL_SCF: int = int(ffi.GDFT_NCMAG_SPIRAL_SCF)
 SPIRAL_FORCE_N: int = int(ffi.GDFT_NCMAG_SPIRAL_FORCE_N)
@@ -388,7 +377,7 @@ def ncmag_scf(
     c_res = ffi.gdft_ncmag_scf_res()
 
     rc = lib.gdft_ncmag_scf(
-        _blas_ptr(),
+        default_blas_ptr(),
         ctypes.byref(c_cfg),
         nk,
         n_orb,
@@ -501,7 +490,7 @@ def spin_spiral(
     m_out = np.empty(n_orb, dtype=np.float64)
 
     rc = lib.gdft_ncmag_spiral(
-        _blas_ptr(),
+        default_blas_ptr(),
         ctypes.byref(c_cfg),
         int(mode),
         nk,
@@ -596,7 +585,7 @@ def mae(
     c_mae = ctypes.c_double(0.0)
 
     rc = lib.gdft_ncmag_mae(
-        _blas_ptr(),
+        default_blas_ptr(),
         ctypes.byref(c_cfg),
         nk,
         n_orb,
@@ -675,7 +664,7 @@ def lkag(
     c_res = (ffi.gdft_ncmag_lkag_res * n_pairs)()
 
     rc = lib.gdft_ncmag_lkag(
-        _blas_ptr(),
+        default_blas_ptr(),
         ctypes.byref(c_cfg),
         nk,
         n_orb,

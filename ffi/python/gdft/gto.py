@@ -658,7 +658,7 @@ class Mole:
         return self.get_hcore()
 
     def build_grid(self, level: int = 3) -> tuple[np.ndarray, np.ndarray]:
-        """Build and cache molecular quadrature grid (coords, weights) via C11 Becke partitioning."""
+        """Build the molecular quadrature grid (coords, weights) via C11 Becke partitioning."""
         from .dft import build_molecular_grid
 
         return build_molecular_grid(self, level=int(level))

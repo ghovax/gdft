@@ -16,7 +16,7 @@ import numpy as np
 from . import _ffi as ffi
 from . import g16
 from ._bridge import require_lib_gdft
-from ._intor import get_blas_ptr
+from ._intor import default_blas_ptr
 from .errors import GDFTError, GDFTValidationError
 from .gto import Mole
 
@@ -208,16 +208,6 @@ def dd_dft(
     return job.run()
 
 
-_BLAS_PTR: Any = None
-
-
-def _blas_ptr() -> Any:
-    global _BLAS_PTR
-    if _BLAS_PTR is None:
-        _BLAS_PTR = get_blas_ptr(Mole(atom="H 0 0 0", basis="sto-3g", spin=1).build())
-    return _BLAS_PTR
-
-
 def dipro_coupling(
     ca: np.ndarray,
     cb: np.ndarray,
@@ -262,7 +252,7 @@ def dipro_coupling(
         return c.ctypes.data_as(ctypes.POINTER(ctypes.c_int8))
 
     rc = require_lib_gdft().gdft_coupling_dipro(
-        _blas_ptr(),
+        default_blas_ptr(),
         na,
         ma,
         ca_c.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
@@ -295,7 +285,7 @@ def gmo_overlap(gmo: np.ndarray, ovlp: np.ndarray) -> np.ndarray:
     nao, norb = g_c.shape
     out = np.zeros((norb, norb), dtype=np.float64)
     rc = require_lib_gdft().gdft_gmo_overlap(
-        _blas_ptr(),
+        default_blas_ptr(),
         nao,
         norb,
         g_c.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
@@ -314,7 +304,7 @@ def gmo_orthonorm(gmo: np.ndarray, ovlp: np.ndarray, *, lowdin: bool = True) -> 
     nao, norb = g_c.shape
     out = np.zeros((nao, norb), dtype=np.float64)
     rc = require_lib_gdft().gdft_gmo_orthonorm(
-        _blas_ptr(),
+        default_blas_ptr(),
         nao,
         norb,
         g_c.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),

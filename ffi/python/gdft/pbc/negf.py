@@ -17,19 +17,8 @@ import numpy as np
 
 from .. import _ffi as ffi
 from .._bridge import require_lib_gdft
-from .._intor import get_blas_ptr
+from .._intor import default_blas_ptr
 from ..errors import GDFTValidationError, check_rc
-from ..gto import Mole
-
-_BLAS_CACHE: Any = None
-
-
-def _blas_ptr() -> ctypes.POINTER(ffi.gdft_blas):
-    global _BLAS_CACHE
-    if _BLAS_CACHE is None:
-        _BLAS_CACHE = get_blas_ptr(Mole(atom="H 0 0 0", basis="sto-3g", spin=1).build())
-    return ctypes.cast(_BLAS_CACHE, ctypes.POINTER(ffi.gdft_blas))
-
 
 LEAD_RIGHT: int = int(ffi.GDFT_NEGF_LEAD_RIGHT)
 LEAD_LEFT: int = int(ffi.GDFT_NEGF_LEAD_LEFT)
@@ -236,7 +225,7 @@ def surface_gf(
     g_surf = np.empty((nb, nb), dtype=np.complex128)
     iters = ctypes.c_int(0)
     rc = lib.gdft_negf_surface_gf(
-        _blas_ptr(),
+        default_blas_ptr(),
         nb,
         _c128_ptr(h0_c),
         _c128_ptr(s0_c),
@@ -281,7 +270,7 @@ def self_energy(
     sigma = np.empty((nd, nd), dtype=np.complex128)
     gamma = np.empty((nd, nd), dtype=np.complex128) if return_gamma else None
     rc = lib.gdft_negf_self_energy(
-        _blas_ptr(),
+        default_blas_ptr(),
         nd,
         nb,
         _c128_ptr(v_c),
@@ -330,7 +319,7 @@ def device_gf(
     sr_c = _as_opt_c128_mat(sigma_r, "sigma_r", shape=(nd, nd))
     g_r = np.empty((nd, nd), dtype=np.complex128)
     rc = lib.gdft_negf_device_gf(
-        _blas_ptr(),
+        default_blas_ptr(),
         nd,
         _c128_ptr(h_c),
         _c128_ptr(s_c),
@@ -375,7 +364,7 @@ def trans_point(
     dos = ctypes.c_double(0.0)
     ch = np.empty(nd, dtype=np.float64) if return_channels else None
     rc = lib.gdft_negf_trans_point(
-        _blas_ptr(),
+        default_blas_ptr(),
         nd,
         _c128_ptr(gr_c),
         _c128_ptr(sd_c),
@@ -485,7 +474,7 @@ def spectrum(
     dos = np.empty(n_e, dtype=np.float64)
     ch = np.empty((n_e, nd), dtype=np.float64) if return_channels else None
     rc = lib.gdft_negf_spectrum(
-        _blas_ptr(),
+        default_blas_ptr(),
         nd,
         nl,
         nr,
@@ -565,7 +554,7 @@ def iv_curve(
     n_bias = int(v_arr.size)
     currents = np.empty(n_bias, dtype=np.float64)
     rc = lib.gdft_negf_iv(
-        _blas_ptr(),
+        default_blas_ptr(),
         nd,
         nl,
         nr,
@@ -640,7 +629,7 @@ def loe_iets(
     dg = np.empty(n_bias, dtype=np.float64) if n_bias > 0 else None
     iets_arr = np.empty(n_bias, dtype=np.float64) if n_bias > 0 else None
     rc = lib.gdft_negf_loe_iets(
-        _blas_ptr(),
+        default_blas_ptr(),
         nd,
         _c128_ptr(gr_c),
         _c128_ptr(gl_c),

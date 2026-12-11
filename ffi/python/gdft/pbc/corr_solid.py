@@ -14,9 +14,8 @@ import numpy as np
 
 from .. import _ffi as ffi
 from .._bridge import require_lib_gdft
-from .._intor import get_blas_ptr
+from .._intor import default_blas_ptr
 from ..errors import GDFTError, GDFTValidationError
-from ..gto import Mole
 from ..scf import _resolve_nthreads
 
 SCF_TOL: float = 1e-10
@@ -40,15 +39,6 @@ BATH_LM_SHRINK: float = 0.5
 BATH_LM_GROW: float = 4.0
 BATH_LM_SING_GROW: float = 10.0
 BATH_LM_TOL: float = 1e-12
-
-_BLAS_CACHE: Any = None
-
-
-def _blas_ptr() -> ctypes.POINTER(ffi.gdft_blas):
-    global _BLAS_CACHE
-    if _BLAS_CACHE is None:
-        _BLAS_CACHE = get_blas_ptr(Mole(atom="H 0 0 0", basis="sto-3g", spin=1).build())
-    return ctypes.cast(_BLAS_CACHE, ctypes.POINTER(ffi.gdft_blas))
 
 
 def _f64_ptr(arr: np.ndarray) -> ctypes.POINTER(ctypes.c_double):
@@ -351,7 +341,7 @@ def dftu_project(proj: np.ndarray, dm: np.ndarray) -> np.ndarray:
     nao, n_orb = int(p_arr.shape[0]), int(p_arr.shape[1])
     occ = np.empty((n_orb, n_orb), dtype=np.float64)
     lib = require_lib_gdft()
-    rc = lib.gdft_dftu_project(_blas_ptr(), nao, n_orb, _f64_ptr(p_arr), _f64_ptr(d_arr), _f64_ptr(occ))
+    rc = lib.gdft_dftu_project(default_blas_ptr(), nao, n_orb, _f64_ptr(p_arr), _f64_ptr(d_arr), _f64_ptr(occ))
     if rc != 0:
         raise GDFTError(f"gdft_dftu_project failed with status {rc}", code=ffi.GDFT_ERR_RUNTIME)
     return occ
@@ -373,7 +363,7 @@ def dftu_unproject(proj: np.ndarray, v_u: np.ndarray, v_ao: np.ndarray | None = 
     nao, n_orb = int(p_arr.shape[0]), int(p_arr.shape[1])
     out = np.zeros((nao, nao), dtype=np.float64) if v_ao is None else np.ascontiguousarray(v_ao, dtype=np.float64)
     lib = require_lib_gdft()
-    rc = lib.gdft_dftu_unproject(_blas_ptr(), nao, n_orb, _f64_ptr(p_arr), _f64_ptr(v_arr), _f64_ptr(out))
+    rc = lib.gdft_dftu_unproject(default_blas_ptr(), nao, n_orb, _f64_ptr(p_arr), _f64_ptr(v_arr), _f64_ptr(out))
     if rc != 0:
         raise GDFTError(f"gdft_dftu_unproject failed with status {rc}", code=ffi.GDFT_ERR_RUNTIME)
     return out
@@ -399,7 +389,9 @@ def dftuv_unproject(
     nao, m_i, m_j = int(pi.shape[0]), int(pi.shape[1]), int(pj.shape[1])
     out = np.zeros((nao, nao), dtype=np.float64) if v_ao is None else np.ascontiguousarray(v_ao, dtype=np.float64)
     lib = require_lib_gdft()
-    rc = lib.gdft_dftuv_unproject(_blas_ptr(), nao, m_i, m_j, _f64_ptr(pi), _f64_ptr(pj), _f64_ptr(vij), _f64_ptr(out))
+    rc = lib.gdft_dftuv_unproject(
+        default_blas_ptr(), nao, m_i, m_j, _f64_ptr(pi), _f64_ptr(pj), _f64_ptr(vij), _f64_ptr(out)
+    )
     if rc != 0:
         raise GDFTError(f"gdft_dftuv_unproject failed with status {rc}", code=ffi.GDFT_ERR_RUNTIME)
     return out
@@ -431,7 +423,7 @@ def lr_invert(
     c_cfg = _resolve_cfg(cfg).to_c()
     lib = require_lib_gdft()
     rc = lib.gdft_dftu_lr_invert(
-        _blas_ptr(), n_site, _f64_ptr(c0), _f64_ptr(c1), ctypes.byref(c_cfg), _f64_ptr(u_mat), _f64_ptr(u_site)
+        default_blas_ptr(), n_site, _f64_ptr(c0), _f64_ptr(c1), ctypes.byref(c_cfg), _f64_ptr(u_mat), _f64_ptr(u_site)
     )
     if rc != 0:
         raise GDFTError(f"gdft_dftu_lr_invert failed with status {rc}", code=ffi.GDFT_ERR_RUNTIME)
@@ -471,7 +463,7 @@ def lr_hubbard(
     c_cfg = _resolve_cfg(cfg).to_c()
     lib = require_lib_gdft()
     rc = lib.gdft_dftu_lr_hubbard(
-        _blas_ptr(),
+        default_blas_ptr(),
         n_site,
         _f64_ptr(h_arr),
         _f64_ptr(u_arr),
@@ -671,7 +663,7 @@ def dmet_bath(rdm1: np.ndarray, n_imp: int, *, cfg: CorrSolidConfig | None = Non
     n_bath = ctypes.c_int64(0)
     lib = require_lib_gdft()
     rc = lib.gdft_dmet_bath(
-        _blas_ptr(), n_orb, ni, _f64_ptr(d_arr), ctypes.byref(c_cfg), ctypes.byref(n_bath), _f64_ptr(buf)
+        default_blas_ptr(), n_orb, ni, _f64_ptr(d_arr), ctypes.byref(c_cfg), ctypes.byref(n_bath), _f64_ptr(buf)
     )
     if rc != 0:
         raise GDFTError(f"gdft_dmet_bath failed with status {rc}", code=ffi.GDFT_ERR_RUNTIME)
@@ -705,7 +697,7 @@ def dmet_kspace_rdm1(hk: np.ndarray, kpts_frac: np.ndarray, rvecs: np.ndarray, n
     out = np.empty((n_orb, n_orb), dtype=np.float64)
     lib = require_lib_gdft()
     rc = lib.gdft_dmet_kspace_rdm1(
-        _blas_ptr(),
+        default_blas_ptr(),
         nk,
         n_cell,
         int(n_occ_tot),
@@ -755,7 +747,7 @@ def dmet_hubbard(
     rdm_buf = np.empty((2 * ni) * (2 * ni), dtype=np.float64)
     lib = require_lib_gdft()
     rc = lib.gdft_dmet_hubbard(
-        _blas_ptr(),
+        default_blas_ptr(),
         n_site,
         ni,
         int(n_occ_spin),
@@ -925,7 +917,7 @@ def dmft_aim_ed(
     c_cfg = _resolve_cfg(cfg).to_c()
     lib = require_lib_gdft()
     rc = lib.gdft_dmft_aim_ed(
-        _blas_ptr(),
+        default_blas_ptr(),
         float(eps_imp),
         float(mu),
         float(u),
@@ -985,7 +977,7 @@ def dmft_fit_bath(
     c_cfg = _resolve_cfg(cfg).to_c()
     lib = require_lib_gdft()
     rc = lib.gdft_dmft_fit_bath(
-        _blas_ptr(),
+        default_blas_ptr(),
         int(om.size),
         _f64_ptr(om),
         _f64_ptr(hr),
@@ -1034,7 +1026,7 @@ def dmft_solve(
     gi = np.empty(nw, dtype=np.float64)
     lib = require_lib_gdft()
     rc = lib.gdft_dmft_solve(
-        _blas_ptr(),
+        default_blas_ptr(),
         int(ek.size),
         _f64_ptr(ek),
         _f64_ptr(wk),

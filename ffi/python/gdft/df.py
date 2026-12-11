@@ -29,6 +29,33 @@ class DF:
         self.mol = mol
         self.auxbasis = auxbasis
         self._cderi: np.ndarray | None = None
+        self._cderi_key: tuple[Any, ...] | None = None
+
+    def _mol_key(self) -> tuple[Any, ...]:
+        mol = self.mol
+        mol._ensure_built()
+        return (
+            id(mol),
+            mol.basis,
+            bool(mol.cart),
+            mol.ecp,
+            self.auxbasis,
+            mol._z.tobytes(),
+            mol._xyz_bohr.tobytes(),
+            mol._ghost.tobytes(),
+        )
+
+    def clear(self) -> None:
+        """Release the stored 3-center Cholesky density-fitting tensor."""
+        self._cderi = None
+        self._cderi_key = None
+
+    def _ensure_cderi(self) -> np.ndarray:
+        key = self._mol_key()
+        if self._cderi is None or (self._cderi_key is not None and self._cderi_key != key):
+            self.build()
+        assert self._cderi is not None
+        return self._cderi
 
     def __repr__(self) -> str:
         naux = self._cderi.shape[0] if self._cderi is not None else 0
@@ -36,22 +63,18 @@ class DF:
 
     def build(self) -> DF:
         """Construct the 3-center Cholesky density-fitting tensor (naux, nao, nao) in C11."""
+        key = self._mol_key()
         self._cderi = build_df_factors(self.mol, auxbasis=self.auxbasis)
+        self._cderi_key = key
         return self
 
     def get_naoaux(self) -> int:
         """Return the number of auxiliary fitting functions."""
-        if self._cderi is None:
-            self.build()
-        assert self._cderi is not None
-        return int(self._cderi.shape[0])
+        return int(self._ensure_cderi().shape[0])
 
     def get_eri(self) -> np.ndarray:
         """Reconstruct the 4-center ERI tensor (nao, nao, nao, nao) from DF factors via compiled C11 BLAS-3."""
-        if self._cderi is None:
-            self.build()
-        assert self._cderi is not None
-        facs = np.ascontiguousarray(self._cderi, dtype=np.float64)
+        facs = np.ascontiguousarray(self._ensure_cderi(), dtype=np.float64)
         nfit, nao = int(facs.shape[0]), int(facs.shape[1])
         return _df_reconstruct_c11(self.mol, facs, nfit, nao, 0, nao, 0, nao, 0, nao, 0, nao)
 
@@ -64,10 +87,7 @@ class DF:
     ) -> tuple[np.ndarray | None, np.ndarray | None]:
         """Compute Coulomb J and/or exchange K matrices from C11 DF factors via BLAS-3 contractions."""
         del hermi
-        if self._cderi is None:
-            self.build()
-        assert self._cderi is not None
-        facs = np.ascontiguousarray(self._cderi, dtype=np.float64)
+        facs = np.ascontiguousarray(self._ensure_cderi(), dtype=np.float64)
         naux, nao = int(facs.shape[0]), int(facs.shape[1])
         d = np.ascontiguousarray(dm, dtype=np.float64)
         if d.ndim not in (2, 3):
