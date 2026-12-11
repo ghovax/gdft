@@ -1399,13 +1399,15 @@ static int eom_davidson(const eom_ctx *c, const gdft_wfn *w, const gdft_job *job
     const int64_t o = c->o, v = c->v, o2 = o * o, v2 = v * v, nov = o * v, o2v2 = o2 * v2;
     const int64_t op = o * (o + 1) / 2, namp = nov + op * v2;
     const gdft_mark dm = gdft_arena_mark();
+    const size_t msub2 = (size_t)EOM_MSUB * (size_t)EOM_MSUB * sizeof(double);
     double *gs_h = gdft_take((size_t)EOM_MSUB * sizeof(double));
     double *s1_tmp = gdft_take((size_t)nov * sizeof(double));
     double *s2_tmp = gdft_take((size_t)o2v2 * sizeof(double));
-    if (!gs_h || !s1_tmp || !s2_tmp) { gdft_arena_free(dm); return -1; }
-    double hfull[EOM_MSUB * EOM_MSUB];
-    double hsub[EOM_MSUB * EOM_MSUB], wr[EOM_MSUB], wi[EOM_MSUB], vr[EOM_MSUB * EOM_MSUB];
-    double vcol[EOM_MSUB];
+    double *hfull = gdft_take(msub2);
+    double *hsub = gdft_take(msub2);
+    double *vr = gdft_take(msub2);
+    if (!gs_h || !s1_tmp || !s2_tmp || !hfull || !hsub || !vr) { gdft_arena_free(dm); return -1; }
+    double wr[EOM_MSUB], wi[EOM_MSUB], vcol[EOM_MSUB];
     int n_cur = k0, n_done = 0;
 
     for (int dav = 0; dav < EOM_MAXDAV; dav++) {
@@ -1455,12 +1457,14 @@ static int eom_davidson(const eom_ctx *c, const gdft_wfn *w, const gdft_job *job
         const int take = nst < n_real ? nst : n_real;
         for (int s = 0; s < take; s++)
             out_e[s] = wr[ord[s]];
-        int n_add = 0, conv = 1;
+        int n_add = 0, conv = (take == nst) ? 1 : 0;
         if (take > 0) {
             const gdft_mark rm = gdft_arena_mark();
+            const size_t v_bytes = (size_t)take * (size_t)n_cur * sizeof(double);
             double *res_all = gdft_take((size_t)((int64_t)take * namp) * sizeof(double));
-            if (!res_all) { gdft_arena_free(dm); return -1; }
-            double v_s[EOM_MSUB * EOM_MSUB], v_b[EOM_MSUB * EOM_MSUB];
+            double *v_s = gdft_take(v_bytes);
+            double *v_b = gdft_take(v_bytes);
+            if (!res_all || !v_s || !v_b) { gdft_arena_free(dm); return -1; }
             for (int s = 0; s < take; s++) {
                 const int r = ord[s];
                 const double lam = wr[r];
@@ -1531,7 +1535,9 @@ static int eom_davidson(const eom_ctx *c, const gdft_wfn *w, const gdft_job *job
             if (n_cur >= max_sub && take > 0) {
                 /* Exact S-preserving thick restart in coefficient space (0 recomputed sigma vectors) */
                 const int cap = (take + 4 < max_sub / 2) ? (take + 4) : (max_sub / 2);
-                double qmat[EOM_MSUB * EOM_MSUB];
+                const gdft_mark qm = gdft_arena_mark();
+                double *qmat = gdft_take((size_t)cap * (size_t)n_cur * sizeof(double));
+                if (!qmat) { gdft_arena_free(dm); return -1; }
                 int kept = 0;
                 for (int s = 0; s < n_real && kept < cap; s++) {
                     const int r = ord[s];
@@ -1561,11 +1567,13 @@ static int eom_davidson(const eom_ctx *c, const gdft_wfn *w, const gdft_job *job
                     eom_dgemm_mt(bl, nth, NO_TRANS, NO_TRANS, kept, namp, n_cur, 1.0, qmat, n_cur, S, namp, 0.0, Bnew, namp);
                     memcpy(S, Bnew, (size_t)((int64_t)kept * namp) * sizeof(double));
                     gdft_arena_free(cm);
+                    gdft_arena_free(qm);
                     eom_dgemm_mt(bl, nth, NO_TRANS, TRANS, kept, kept, namp, 1.0, B, namp, S, namp, 0.0, hfull, EOM_MSUB);
                     n_cur = kept;
                     n_done = kept;
                     continue;
                 }
+                gdft_arena_free(qm);
             }
             eom_compute_osc(w, job, mol, c->core, o, v, take, n_cur, namp, ord, vr, B, out_e, osc_out);
             eom_extract_r1(take, n_cur, nov, namp, ord, vr, B, r1_out);

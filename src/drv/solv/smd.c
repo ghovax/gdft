@@ -590,15 +590,13 @@ typedef struct {
 } arc_t;
 
 static int clip_segs(seg_t *segs, int nseg, double a, double b) {
-    seg_t out[128];
     int nout = 0;
     for (int i = 0; i < nseg; i++) {
         const double x = segs[i].a > a ? segs[i].a : a;
         const double y = segs[i].b < b ? segs[i].b : b;
-        if (y - x > 1e-7 && nout < 128)
-            out[nout++] = (seg_t) { x, y };
+        if (y - x > 1e-7)
+            segs[nout++] = (seg_t) { x, y };
     }
-    memcpy(segs, out, (size_t)nout * sizeof(seg_t));
     return nout;
 }
 
@@ -748,8 +746,12 @@ static void sasa_sph(int i, int natm, const double *c, const double *rad, const 
     double *darr = gdft_take((size_t)nov * sizeof(double));
     double *carr = gdft_take((size_t)nov * sizeof(double));
     double *sarr = gdft_take((size_t)nov * sizeof(double));
+    const int seg_cap = 2 * nov + 2;
     arc_t *arcs = gdft_take_zeros((size_t)(8 * nov) * sizeof(arc_t));
-    if (!u || !e1 || !e2 || !darr || !carr || !sarr || !arcs) {
+    seg_t *segs = gdft_take((size_t)seg_cap * sizeof(seg_t));
+    seg_t *s1 = gdft_take((size_t)seg_cap * sizeof(seg_t));
+    seg_t *s2 = gdft_take((size_t)seg_cap * sizeof(seg_t));
+    if (!u || !e1 || !e2 || !darr || !carr || !sarr || !arcs || !segs || !s1 || !s2) {
         gdft_arena_free(sm);
         return;
     }
@@ -773,7 +775,7 @@ static void sasa_sph(int i, int natm, const double *c, const double *rad, const 
     int narc = 0;
     double cap_loss = 0.0;
     for (int m = 0; m < nov; m++) {
-        seg_t segs[128] = { { 0.0, 2.0 * M_PI } };
+        segs[0] = (seg_t) { 0.0, 2.0 * M_PI };
         int nseg = 1;
         for (int k = 0; k < nov && nseg > 0; k++) {
             if (k == m)
@@ -803,14 +805,13 @@ static void sasa_sph(int i, int natm, const double *c, const double *rad, const 
             if (a <= b) {
                 nseg = clip_segs(segs, nseg, a, b);
             } else {
-                seg_t s1[128], s2[128];
                 memcpy(s1, segs, (size_t)nseg * sizeof(seg_t));
                 memcpy(s2, segs, (size_t)nseg * sizeof(seg_t));
                 const int n1 = clip_segs(s1, nseg, 0.0, b), n2 = clip_segs(s2, nseg, a, 2.0 * M_PI);
                 nseg = 0;
-                for (int q = 0; q < n1 && nseg < 128; q++)
+                for (int q = 0; q < n1 && nseg < seg_cap; q++)
                     segs[nseg++] = s1[q];
-                for (int q = 0; q < n2 && nseg < 128; q++)
+                for (int q = 0; q < n2 && nseg < seg_cap; q++)
                     segs[nseg++] = s2[q];
             }
         }

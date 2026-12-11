@@ -166,21 +166,109 @@ static void neo_eval_gto(int sh_lo, int sh_hi, const int *atm, const int *bas, c
     }
 }
 
+static int neo_max_sh_ao(const int *ao_off, int lo, int hi) {
+    int mx = 1;
+    for (int s = lo; s < hi; s++) {
+        const int d = ao_off[s + 1] - ao_off[s];
+        if (d > mx)
+            mx = d;
+    }
+    return mx;
+}
+
+static int neo_peak_sh(const int *bas, int lo, int hi) {
+    int best_s = lo, best_l = -1, best_np = -1;
+    for (int s = lo; s < hi; s++) {
+        const int l = bas[s * BAS_SLOTS + ANG_OF];
+        const int np = bas[s * BAS_SLOTS + NPRIM_OF] * bas[s * BAS_SLOTS + NCTR_OF];
+        if (l > best_l || (l == best_l && np > best_np)) {
+            best_l = l;
+            best_np = np;
+            best_s = s;
+        }
+    }
+    return best_s;
+}
+
+static size_t neo_cint_cache_4c(neo_cint_fn fn, const int *atm, int natm, const int *bas, int nbas,
+    const double *env, int s0_lo, int s0_hi, int s1_lo, int s1_hi, int s2_lo, int s2_hi, int s3_lo, int s3_hi) {
+    size_t mx = 1;
+    int shls_rep[4] = {
+        neo_peak_sh(bas, s0_lo, s0_hi),
+        neo_peak_sh(bas, s1_lo, s1_hi),
+        neo_peak_sh(bas, s2_lo, s2_hi),
+        neo_peak_sh(bas, s3_lo, s3_hi),
+    };
+    const int need_rep = fn(NULL, NULL, shls_rep, (int *)atm, natm, (int *)bas, nbas, (double *)env, NULL, NULL);
+    if (need_rep > 0 && (size_t)need_rep > mx)
+        mx = (size_t)need_rep;
+    for (int s = 0; s < nbas; s++) {
+        int shls[4] = { s, s, s, s };
+        const int need = fn(NULL, NULL, shls, (int *)atm, natm, (int *)bas, nbas, (double *)env, NULL, NULL);
+        if (need > 0 && (size_t)need > mx)
+            mx = (size_t)need;
+    }
+    return mx;
+}
+
+static size_t neo_cint_cache_2c(neo_cint_fn fn, const int *atm, int natm, const int *bas, int nbas,
+    const double *env, int s0_lo, int s0_hi, int s1_lo, int s1_hi) {
+    size_t mx = 1;
+    int shls_rep[2] = { neo_peak_sh(bas, s0_lo, s0_hi), neo_peak_sh(bas, s1_lo, s1_hi) };
+    const int need_rep = fn(NULL, NULL, shls_rep, (int *)atm, natm, (int *)bas, nbas, (double *)env, NULL, NULL);
+    if (need_rep > 0 && (size_t)need_rep > mx)
+        mx = (size_t)need_rep;
+    for (int s = s0_lo; s < s0_hi; s++) {
+        int shls[2] = { s, s };
+        const int need = fn(NULL, NULL, shls, (int *)atm, natm, (int *)bas, nbas, (double *)env, NULL, NULL);
+        if (need > 0 && (size_t)need > mx)
+            mx = (size_t)need;
+    }
+    for (int s = s1_lo; s < s1_hi; s++) {
+        int shls[2] = { s, s };
+        const int need = fn(NULL, NULL, shls, (int *)atm, natm, (int *)bas, nbas, (double *)env, NULL, NULL);
+        if (need > 0 && (size_t)need > mx)
+            mx = (size_t)need;
+    }
+    return mx;
+}
+
 /* Compute exact 4-center ERI tensor (n0, n1, n2, n3) for shell ranges [s0_lo..s0_hi), etc., in parallel. */
 static void neo_fill_eri4(neo_cint_fn fn, const int *atm, int natm, const int *bas, int nbas, const double *env,
     const int *ao_off, int s0_lo, int s0_hi, int s1_lo, int s1_hi, int s2_lo, int s2_hi, int s3_lo, int s3_hi,
     int n0, int n1, int n2, int n3, int nth, double *out) {
     (void)n0;
-    (void)nth;
     const int ns0 = s0_hi - s0_lo;
     const int ns1 = s1_hi - s1_lo;
+    if (ns0 <= 0 || ns1 <= 0 || s2_hi <= s2_lo || s3_hi <= s3_lo)
+        return;
     const int off0 = ao_off[s0_lo], off1 = ao_off[s1_lo], off2 = ao_off[s2_lo], off3 = ao_off[s3_lo];
     const int n123 = n1 * n2 * n3;
     const int n23 = n2 * n3;
-#pragma omp parallel num_threads(nth) if (nth > 1 && ns0 * ns1 > 2)
+    const int nt = (nth > 1 && ns0 * ns1 > 2) ? nth : 1;
+    const size_t buf_sz = (size_t)neo_max_sh_ao(ao_off, s0_lo, s0_hi)
+        * (size_t)neo_max_sh_ao(ao_off, s1_lo, s1_hi)
+        * (size_t)neo_max_sh_ao(ao_off, s2_lo, s2_hi)
+        * (size_t)neo_max_sh_ao(ao_off, s3_lo, s3_hi);
+    const size_t cache_sz = neo_cint_cache_4c(fn, atm, natm, bas, nbas, env,
+        s0_lo, s0_hi, s1_lo, s1_hi, s2_lo, s2_hi, s3_lo, s3_hi);
+    const gdft_mark emk = gdft_arena_mark();
+    double *buf_thr = gdft_take((size_t)nt * buf_sz * sizeof(double));
+    double *cache_thr = gdft_take((size_t)nt * cache_sz * sizeof(double));
+    if (!buf_thr || !cache_thr) {
+        gdft_arena_free(emk);
+        return;
+    }
+#pragma omp parallel num_threads(nt)
     {
-        double buf[4096];
-        double cache[8192];
+        const int tid =
+#ifdef _OPENMP
+            omp_get_thread_num();
+#else
+            0;
+#endif
+        double *buf = buf_thr + (size_t)tid * buf_sz;
+        double *cache = cache_thr + (size_t)tid * cache_sz;
 #pragma omp for schedule(dynamic, 1)
         for (int p01 = 0; p01 < ns0 * ns1; p01++) {
             const int sh0 = s0_lo + p01 / ns1;
@@ -217,16 +305,27 @@ static void neo_fill_eri4(neo_cint_fn fn, const int *atm, int natm, const int *b
             }
         }
     }
+    gdft_arena_free(emk);
 }
 
 /* Compute exact 1e matrix (n0 x n1) for shell ranges [s0_lo..s0_hi) x [s1_lo..s1_hi) with ncomp components. */
 static void neo_fill_1e(neo_cint_fn fn, int ncomp, const int *atm, int natm, const int *bas, int nbas,
     const double *env, const int *ao_off, int s0_lo, int s0_hi, int s1_lo, int s1_hi, int n0, int n1, double *out) {
-    const int off0 = ao_off[s0_lo], off1 = ao_off[s1_lo];
     const size_t n01 = (size_t)n0 * (size_t)n1;
     memset(out, 0, (size_t)ncomp * n01 * sizeof(double));
-    double buf[2048];
-    double cache[4096];
+    if (s0_hi <= s0_lo || s1_hi <= s1_lo)
+        return;
+    const int off0 = ao_off[s0_lo], off1 = ao_off[s1_lo];
+    const size_t buf_sz = (size_t)ncomp * (size_t)neo_max_sh_ao(ao_off, s0_lo, s0_hi)
+        * (size_t)neo_max_sh_ao(ao_off, s1_lo, s1_hi);
+    const size_t cache_sz = neo_cint_cache_2c(fn, atm, natm, bas, nbas, env, s0_lo, s0_hi, s1_lo, s1_hi);
+    const gdft_mark omk = gdft_arena_mark();
+    double *buf = gdft_take(buf_sz * sizeof(double));
+    double *cache = gdft_take(cache_sz * sizeof(double));
+    if (!buf || !cache) {
+        gdft_arena_free(omk);
+        return;
+    }
     for (int sh0 = s0_lo; sh0 < s0_hi; sh0++) {
         const int d0 = ao_off[sh0 + 1] - ao_off[sh0];
         const int b0 = ao_off[sh0] - off0;
@@ -243,6 +342,7 @@ static void neo_fill_1e(neo_cint_fn fn, int ncomp, const int *atm, int natm, con
             }
         }
     }
+    gdft_arena_free(omk);
 }
 
 /* Contract 4-center ERI first derivative int2e_ip1_sph with two density matrices:
@@ -257,14 +357,24 @@ static void neo_grad_eri4(neo_cint_fn fn_ip1, const int *atm, int natm, const in
     const int ns0 = s0_hi - s0_lo, ns1 = s1_hi - s1_lo;
     const int off0 = ao_off[s0_lo], off1 = ao_off[s1_lo], off2 = ao_off[s2_lo], off3 = ao_off[s3_lo];
     const size_t ng_sz = (size_t)3 * (size_t)natm;
-    const int nthr = nth > 1 ? nth : 1;
+    if (ns0 <= 0 || ns1 <= 0 || s2_hi <= s2_lo || s3_hi <= s3_lo)
+        return;
+    const int nt = (nth > 1 && ns0 * ns1 > 2) ? nth : 1;
+    const size_t buf_sz = (size_t)3 * (size_t)neo_max_sh_ao(ao_off, s0_lo, s0_hi)
+        * (size_t)neo_max_sh_ao(ao_off, s1_lo, s1_hi)
+        * (size_t)neo_max_sh_ao(ao_off, s2_lo, s2_hi)
+        * (size_t)neo_max_sh_ao(ao_off, s3_lo, s3_hi);
+    const size_t cache_sz = neo_cint_cache_4c(fn_ip1, atm, natm, bas, nbas, env,
+        s0_lo, s0_hi, s1_lo, s1_hi, s2_lo, s2_hi, s3_lo, s3_hi);
     const gdft_mark gmk = gdft_arena_mark();
-    double *g_thr = gdft_take_zeros((size_t)nthr * ng_sz * sizeof(double));
-    if (!g_thr) {
+    double *g_thr = gdft_take_zeros((size_t)nt * ng_sz * sizeof(double));
+    double *buf_thr = gdft_take((size_t)nt * buf_sz * sizeof(double));
+    double *cache_thr = gdft_take((size_t)nt * cache_sz * sizeof(double));
+    if (!g_thr || !buf_thr || !cache_thr) {
         gdft_arena_free(gmk);
         return;
     }
-#pragma omp parallel num_threads(nthr) if (nthr > 1 && ns0 * ns1 > 2)
+#pragma omp parallel num_threads(nt)
     {
         const int tid =
 #ifdef _OPENMP
@@ -272,8 +382,8 @@ static void neo_grad_eri4(neo_cint_fn fn_ip1, const int *atm, int natm, const in
 #else
             0;
 #endif
-        double buf[8192];
-        double cache[8192];
+        double *buf = buf_thr + (size_t)tid * buf_sz;
+        double *cache = cache_thr + (size_t)tid * cache_sz;
         double *g_loc = g_thr + (size_t)tid * (size_t)ng_sz;
 #pragma omp for schedule(dynamic, 1)
         for (int p01 = 0; p01 < ns0 * ns1; p01++) {
@@ -315,7 +425,7 @@ static void neo_grad_eri4(neo_cint_fn fn_ip1, const int *atm, int natm, const in
             }
         }
     }
-    for (int t = 0; t < nthr; t++) {
+    for (int t = 0; t < nt; t++) {
         const double *gl = g_thr + (size_t)t * ng_sz;
         for (size_t i = 0; i < ng_sz; i++)
             grad[i] += gl[i];

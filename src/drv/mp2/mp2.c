@@ -2896,10 +2896,11 @@ typedef struct {
 } dlpno_udom;
 
 typedef struct {
-    double *chunks[64];
+    double **chunks;
     size_t cap;
     size_t pos;
     int nchunks;
+    int chunks_cap;
 } dlpno_slab_pool;
 
 static double *dlpno_slab_alloc(dlpno_slab_pool *sp, size_t need) {
@@ -2907,8 +2908,17 @@ static double *dlpno_slab_alloc(dlpno_slab_pool *sp, size_t need) {
 #pragma omp critical(dlpno_slab_lock)
     {
         if (sp->nchunks == 0 || sp->pos + need > sp->cap) {
-            if (sp->nchunks < 64) {
-                size_t csz = need > (size_t)(1 << 20) ? need : (size_t)(1 << 20);
+            if (sp->nchunks == sp->chunks_cap) {
+                const int new_cap = sp->chunks_cap > 0 ? sp->chunks_cap * 2 : 16;
+                double **grown = realloc(sp->chunks, (size_t)new_cap * sizeof(double *));
+                if (grown) {
+                    sp->chunks = grown;
+                    sp->chunks_cap = new_cap;
+                }
+            }
+            if (sp->nchunks < sp->chunks_cap) {
+                const size_t min_slab = (size_t)(1 << 20);
+                const size_t csz = need > min_slab ? need : min_slab;
                 double *blk = gdft_big_alloc(csz * sizeof(double));
                 if (blk) {
                     sp->chunks[sp->nchunks++] = blk;
@@ -2928,6 +2938,7 @@ static double *dlpno_slab_alloc(dlpno_slab_pool *sp, size_t need) {
 static void dlpno_slab_free(dlpno_slab_pool *sp) {
     for (int c = 0; c < sp->nchunks; c++)
         gdft_big_free(sp->chunks[c]);
+    free(sp->chunks);
     memset(sp, 0, sizeof(*sp));
 }
 

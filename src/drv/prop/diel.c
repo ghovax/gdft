@@ -173,6 +173,8 @@ int gdft_ddh_run(const gdft_job *job, const gdft_ddh_opt *opt, gdft_ddh_res *dre
     int converged = 0;
     int ret = 0;
     int it = 0;
+    double prev_eps = 0.0;
+    double prev_res = 0.0;
 
     for (it = 0; it < max_outer; it++) {
         if (gdft_ddh_params(kind, eps, rho_bar, opt->b_bechstedt, &dp) != 0) {
@@ -248,8 +250,19 @@ int gdft_ddh_run(const gdft_job *job, const gdft_ddh_opt *opt, gdft_ddh_res *dre
             converged = 1;
             break;
         }
-        /* Damping after iteration 4 guards against outer-loop oscillation */
-        const double mix = (it >= 4) ? 0.5 : 1.0; /* api double */
+        const double eps_res = eps_new - eps;
+        double mix = 1.0;
+        if (it > 0) {
+            const double deps = eps - prev_eps;
+            const double dres = eps_res - prev_res;
+            if (fabs(dres) > 1.0e-14 * fmax(1.0, fabs(deps))) {
+                const double w = -deps / dres;
+                if (w > 0.0)
+                    mix = w < 1.0 ? w : 1.0;
+            }
+        }
+        prev_eps = eps;
+        prev_res = eps_res;
         eps = (1.0 - mix) * eps + mix * eps_new;
         rho_bar = (1.0 - mix) * rho_bar + mix * rho_new;
     }
