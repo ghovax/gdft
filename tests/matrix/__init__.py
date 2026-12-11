@@ -6,6 +6,7 @@ import asyncio
 import json
 import os
 import platform
+import re
 import resource
 import socket
 import subprocess
@@ -108,9 +109,9 @@ def default_threads(workers: int) -> int:
 
 @dataclass
 class RunnerConfig:
-    """Configuration for asynchronous matrix execution."""
+    """Configuration for asynchronous benchmark execution."""
 
-    out_dir: Path
+    out_dir: Path | None = None
     workers: int = field(default_factory=default_workers)
     timeout_s: float = 180.0
     threads_per_worker: int = 0
@@ -118,10 +119,25 @@ class RunnerConfig:
     resume: bool = False
     quiet: bool = False
     user_set_timeout: bool = False
+    jsonl_path: Path | None = None
 
     def __post_init__(self) -> None:
         if self.threads_per_worker <= 0:
             self.threads_per_worker = default_threads(self.workers)
+
+    def resolved_jsonl_path(self, repo_root: Path) -> Path:
+        if self.jsonl_path is not None:
+            return self.jsonl_path
+        if self.out_dir is not None:
+            if self.out_dir.suffix == ".jsonl":
+                return self.out_dir
+            return self.out_dir / f"{arch_slug()}.jsonl"
+        return default_jsonl_path(repo_root)
+
+    def resolved_trace_dir(self) -> Path | None:
+        if self.out_dir is not None and self.out_dir.suffix != ".jsonl":
+            return self.out_dir
+        return None
 
 
 def get_molecule(
@@ -374,6 +390,60 @@ def run_cell(
 _PYSCF_REFS_PATH = Path(__file__).resolve().parent / "pyscf_refs.json"
 
 
+def _cpu_brand() -> str:
+    if sys.platform == "darwin":
+        r = subprocess.run(
+            ["sysctl", "-n", "machdep.cpu.brand_string"],
+            capture_output=True,
+            check=False,
+            text=True,
+        )
+        if r.returncode == 0 and r.stdout.strip():
+            return r.stdout.strip()
+    elif sys.platform.startswith("linux"):
+        cpuinfo = Path("/proc/cpuinfo")
+        if cpuinfo.exists():
+            for line in cpuinfo.read_text(
+                encoding="utf-8", errors="replace"
+            ).splitlines():
+                if line.lower().startswith("model name") and ":" in line:
+                    val = line.split(":", 1)[1].strip()
+                    if val:
+                        return val
+    return platform.processor().strip()
+
+
+def _clean_cpu_brand(raw: str) -> str:
+    cleaned = re.sub(r"\((?:r|tm|c)\)", "", raw, flags=re.IGNORECASE)
+    cleaned = re.sub(r"\bcpu\s*@.*$", "", cleaned, flags=re.IGNORECASE)
+    cleaned = re.sub(
+        r"\b\d+-core\s+processor\b|\bprocessor\b",
+        "",
+        cleaned,
+        flags=re.IGNORECASE,
+    )
+    return re.sub(r"[^a-z0-9]+", "-", cleaned.lower()).strip("-")
+
+
+def arch_slug(brand: str | None = None, machine: str | None = None) -> str:
+    """Return a filesystem-safe architecture slug such as 'apple-m1-pro-arm64'."""
+    raw_brand = _cpu_brand() if brand is None else brand
+    mach_raw = platform.machine() if machine is None else machine
+    mach = re.sub(r"[^a-z0-9_]+", "-", mach_raw.strip().lower()).strip("-")
+    slug = _clean_cpu_brand(raw_brand)
+    if slug and mach:
+        return slug if (slug == mach or slug.endswith(f"-{mach}")) else f"{slug}-{mach}"
+    return slug or mach or platform.system().lower()
+
+
+def default_jsonl_path(
+    repo_root: Path | None = None, *, arch: str | None = None
+) -> Path:
+    """Return the default architecture-named benchmark JSONL path."""
+    root = repo_root or Path(__file__).resolve().parents[2]
+    return root / "benchmarks" / f"{arch or arch_slug()}.jsonl"
+
+
 def host_id() -> str:
     """Return a normalized machine identifier separating cluster EPYC nodes from local laptops."""
     host = socket.gethostname().split(".")[0].lower()
@@ -437,7 +507,7 @@ def record_pyscf_refs(
     host: str | None = None,
     merge: bool = True,
 ) -> dict[str, dict[str, float]]:
-    """Regenerate or extend matrix/pyscf_refs.json for ``host`` (default: current machine)."""
+    """Regenerate or extend tests/matrix/pyscf_refs.json for ``host`` (default: current machine)."""
     from pyscf import lib as pyscf_lib
 
     nthreads = int(threads) if threads > 0 else default_threads(default_workers())
@@ -474,7 +544,7 @@ def record_pyscf_refs(
 
 def git_tag(repo_root: Path | None = None) -> str:
     """Return short git commit hash with '-dirty' suffix if tracked files have uncommitted edits."""
-    root = repo_root or Path(__file__).resolve().parent.parent
+    root = repo_root or Path(__file__).resolve().parents[2]
     r = subprocess.run(
         ["git", "rev-parse", "--short", "HEAD"],
         cwd=root,
@@ -508,9 +578,19 @@ def _parse_worker_stdout(stdout_bytes: bytes) -> CellResult | None:
 
 
 def load_results(path: Path) -> list[dict[str, Any]]:
-    """Load all cell records from results.jsonl (or a directory containing it)."""
+    """Load all benchmark records from a JSONL file or directory."""
     p = Path(path)
-    jsonl_path = (p / "results.jsonl") if p.is_dir() else p
+    if p.is_dir():
+        cand = p / f"{arch_slug()}.jsonl"
+        if cand.exists():
+            jsonl_path = cand
+        elif (p / "results.jsonl").exists():
+            jsonl_path = p / "results.jsonl"
+        else:
+            found = sorted(p.glob("*.jsonl"))
+            jsonl_path = found[0] if found else cand
+    else:
+        jsonl_path = p
     if not jsonl_path.exists():
         return []
     return [
@@ -586,9 +666,17 @@ async def _run_one_cell(
     if not config.user_set_timeout and cell.calc.default_timeout is not None:
         timeout_s = float(cell.calc.default_timeout)
 
-    cmd = [sys.executable, "-m", "matrix", "--_worker", cell.mol.name, cell.calc.name]
-    if config.out_dir is not None:
-        cmd.extend(["--out", str(config.out_dir)])
+    cmd = [
+        sys.executable,
+        "-m",
+        "tests.matrix",
+        "--_worker",
+        cell.mol.name,
+        cell.calc.name,
+    ]
+    trace_dir = config.resolved_trace_dir()
+    if trace_dir is not None:
+        cmd.extend(["--out", str(trace_dir)])
     if config.basis:
         cmd.extend(["--_basis", config.basis])
 
@@ -655,10 +743,10 @@ async def _run_one_cell(
             )
 
     line = json.dumps(res.to_dict(), default=str)
+    jsonl_path = config.resolved_jsonl_path(repo_root)
     async with io_lock:
-        if config.out_dir is not None:
-            with (config.out_dir / "results.jsonl").open("a", encoding="utf-8") as fp:
-                fp.write(line + "\n")
+        with jsonl_path.open("a", encoding="utf-8") as fp:
+            fp.write(line + "\n")
         if not config.quiet:
             print(line, flush=True)
     return res
@@ -668,15 +756,16 @@ async def _run_matrix_async(
     cells: list[MatrixCell], config: RunnerConfig, repo_root: Path
 ) -> list[CellResult]:
     existing: dict[str, CellResult] = {}
-    if config.out_dir is not None:
-        config.out_dir.mkdir(parents=True, exist_ok=True)
-        (config.out_dir / "traces").mkdir(parents=True, exist_ok=True)
-        jsonl_path = config.out_dir / "results.jsonl"
-        if not config.resume and jsonl_path.exists():
-            jsonl_path.unlink()
-        if config.resume:
-            for rec in load_results(jsonl_path):
-                existing[f"{rec['molecule']}__{rec['calc']}"] = CellResult(**rec)
+    jsonl_path = config.resolved_jsonl_path(repo_root)
+    jsonl_path.parent.mkdir(parents=True, exist_ok=True)
+    trace_dir = config.resolved_trace_dir()
+    if trace_dir is not None:
+        (trace_dir / "traces").mkdir(parents=True, exist_ok=True)
+    if not config.resume and jsonl_path.exists():
+        jsonl_path.unlink()
+    if config.resume:
+        for rec in load_results(jsonl_path):
+            existing[f"{rec['molecule']}__{rec['calc']}"] = CellResult(**rec)
 
     sem = asyncio.Semaphore(max(1, int(config.workers)))
     io_lock = asyncio.Lock()
@@ -695,12 +784,8 @@ def run_matrix(
     *,
     repo_root: Path | None = None,
 ) -> list[CellResult]:
-    """Run all matrix cells asynchronously in a bounded bucket and stream JSONL output."""
-    if config.out_dir is None:
-        raise ValueError(
-            "RunnerConfig.out_dir must be specified so traces and results.jsonl are saved."
-        )
-    root = repo_root or Path(__file__).resolve().parent.parent
+    """Run all benchmark cases asynchronously in a bounded bucket and stream JSONL output."""
+    root = repo_root or Path(__file__).resolve().parents[2]
     return asyncio.run(_run_matrix_async(cells, config, root))
 
 
@@ -712,7 +797,9 @@ __all__ = [
     "MatrixCell",
     "MoleculeSpec",
     "RunnerConfig",
+    "arch_slug",
     "build_matrix",
+    "default_jsonl_path",
     "default_threads",
     "default_workers",
     "get_calc",

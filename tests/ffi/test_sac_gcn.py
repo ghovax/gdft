@@ -11,7 +11,7 @@ from ase.calculators.calculator import Calculator, all_changes
 from ase.constraints import FixAtoms
 from ase.optimize import LBFGS
 
-from matrix import CALCULATIONS, MOLECULES, build_matrix
+from tests.matrix import CALCULATIONS, MOLECULES, build_matrix
 
 _SAC_MOLS = (
     "gcn_ptcl_2l_c1",

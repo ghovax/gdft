@@ -96,6 +96,7 @@ sdist.exclude = [
     "tests/geom",
     "tests/gpu",
     "tests/integrals",
+    "tests/matrix",
     "tests/scf",
     "tests/trc",
     "tests/xc",
@@ -106,3 +107,6 @@ sdist.exclude = [
     ".ruff_cache",
     ".hypothesis",
 ]
+
+[tool.ruff.lint.isort]
+known-first-party = ["tests"]

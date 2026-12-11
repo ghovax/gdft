@@ -1,4 +1,4 @@
-"""Minimal CLI entry point for ``python -m matrix``."""
+"""Minimal CLI entry point for ``python -m tests.matrix``."""
 
 from __future__ import annotations
 
@@ -9,7 +9,9 @@ from pathlib import Path
 from . import (
     _RESULT_PREFIX,
     RunnerConfig,
+    arch_slug,
     build_matrix,
+    default_jsonl_path,
     default_workers,
     git_tag,
     run_cell,
@@ -18,12 +20,12 @@ from . import (
 
 
 def build_parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(prog="python -m matrix")
+    p = argparse.ArgumentParser(prog="python -m tests.matrix")
     p.add_argument(
         "--out",
         type=Path,
-        required=True,
-        help="Output directory for results.jsonl and individual traces.",
+        default=None,
+        help="Output JSONL file or directory (default: benchmarks/<arch>.jsonl).",
     )
     p.add_argument(
         "--workers",
@@ -35,7 +37,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--timeout",
         type=float,
         default=None,
-        help="Per-cell timeout in seconds (default: 180.0).",
+        help="Per-case timeout in seconds (default: 180.0).",
     )
     p.add_argument(
         "--_worker",
@@ -57,13 +59,22 @@ def main(argv: list[str] | None = None) -> int:
         return 0 if res.status == "ok" else 1
 
     user_set_timeout = args.timeout is not None
-    out_dir = (
-        args.out.with_name(f"gdft-matrix-{git_tag()}")
-        if args.out.name == "gdft-matrix"
-        else args.out
-    )
+    if args.out is None:
+        out_dir = None
+        jsonl_path = default_jsonl_path()
+    elif args.out.suffix == ".jsonl":
+        out_dir = None
+        jsonl_path = args.out
+    else:
+        out_dir = (
+            args.out.with_name(f"gdft-matrix-{git_tag()}")
+            if args.out.name == "gdft-matrix"
+            else args.out
+        )
+        jsonl_path = out_dir / f"{arch_slug()}.jsonl"
     cfg = RunnerConfig(
         out_dir=out_dir,
+        jsonl_path=jsonl_path,
         workers=args.workers,
         timeout_s=float(args.timeout) if user_set_timeout else 180.0,
         user_set_timeout=user_set_timeout,

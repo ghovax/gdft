@@ -7,13 +7,16 @@ from pathlib import Path
 
 import gdft
 
-from matrix import (
+from tests.matrix import (
     CALCULATIONS,
     MOLECULES,
     CalcSpec,
+    CellResult,
     MoleculeSpec,
     RunnerConfig,
+    arch_slug,
     build_matrix,
+    default_jsonl_path,
     default_threads,
     default_workers,
     git_tag,
@@ -24,7 +27,7 @@ from matrix import (
     select_calcs,
     select_molecules,
 )
-from matrix.__main__ import build_parser
+from tests.matrix.__main__ import build_parser
 
 
 def test_registry_valid() -> None:
@@ -118,8 +121,30 @@ def test_cli_flags() -> None:
         for opt in action.option_strings
     }
     assert public_opts == {"-h", "--help", "--out", "--workers", "--timeout"}
+    default_args = parser.parse_args([])
+    assert default_args.out is None
     args = parser.parse_args(["--out", "/tmp/gdft_matrix_test"])
     assert args.out == Path("/tmp/gdft_matrix_test")
+    assert arch_slug("Apple M1 Pro", "arm64") == "apple-m1-pro-arm64"
+    assert (
+        arch_slug("AMD EPYC 7443 24-Core Processor", "x86_64") == "amd-epyc-7443-x86_64"
+    )
+    jp = default_jsonl_path()
+    assert jp.parent.name == "benchmarks"
+    assert jp.name == f"{arch_slug()}.jsonl"
+    rec = CellResult(
+        molecule="h2",
+        tier="tiny",
+        natm=2,
+        basis="sto-3g",
+        calc="sp_pbe",
+        category="scf",
+        status="ok",
+        wall_s=0.01,
+    ).to_dict()
+    assert not (
+        set(rec) & {"arch", "architecture", "host", "cpu", "platform", "machine"}
+    )
 
 
 def test_mem_cell_hotspots() -> None:
@@ -280,7 +305,7 @@ def test_in_memory_cell_oracle() -> None:
 
 def test_matrix_pyscf_oracles() -> None:
     """All derived-quantity PySCF oracles (NMR, polar, PCM grad/freq, MP2 freq, ASE opt) are wired."""
-    from matrix.calculations import CALCULATIONS
+    from tests.matrix.calculations import CALCULATIONS
 
     by_name = {c.name: c for c in CALCULATIONS}
     for name in (
@@ -603,10 +628,10 @@ def test_matrix_style_gate() -> None:
 
     root = Path(__file__).resolve().parents[2]
     targets = [
-        root / "matrix" / "__init__.py",
-        root / "matrix" / "__main__.py",
-        root / "matrix" / "molecules.py",
-        root / "matrix" / "calculations.py",
+        root / "tests" / "matrix" / "__init__.py",
+        root / "tests" / "matrix" / "__main__.py",
+        root / "tests" / "matrix" / "molecules.py",
+        root / "tests" / "matrix" / "calculations.py",
         Path(__file__).resolve(),
     ]
     suf_re = re.compile(r"def\s+[a-zA-Z0-9_]*(_v\d+|_fast|_refined|_ext|_impl)\b")
@@ -1523,7 +1548,7 @@ def test_stress_amp_matrix() -> None:
     import gdft
     import numpy as np
 
-    from matrix import CALCULATIONS, MOLECULES, run_cell
+    from tests.matrix import CALCULATIONS, MOLECULES, run_cell
 
     assert len(MOLECULES) >= 166
     assert len(CALCULATIONS) >= 204
@@ -1611,7 +1636,7 @@ def test_c35_wide_matrix() -> None:
     import gdft
     import numpy as np
 
-    from matrix import CALCULATIONS, MOLECULES, run_cell
+    from tests.matrix import CALCULATIONS, MOLECULES, run_cell
 
     assert len(MOLECULES) >= 175
     assert len(CALCULATIONS) >= 209
@@ -1731,7 +1756,7 @@ def test_c36_wide_matrix() -> None:
     import gdft
     import numpy as np
 
-    from matrix import CALCULATIONS, MOLECULES, run_cell
+    from tests.matrix import CALCULATIONS, MOLECULES, run_cell
 
     assert len(MOLECULES) >= 184
     assert len(CALCULATIONS) >= 214
@@ -2112,7 +2137,7 @@ def test_scale_canonical_matrix() -> None:
         assert pair in pairs, f"missing scaled-up matrix cell: {pair}"
 
     root = Path(__file__).resolve().parents[2]
-    calc_src = (root / "matrix" / "calculations.py").read_text()
+    calc_src = (root / "tests" / "matrix" / "calculations.py").read_text()
     arg_re = re.compile(r'(?:method|xc|basis|solvent)=["\x27]([^"\x27]+)["\x27]')
     bad_args = [
         m.group(0)

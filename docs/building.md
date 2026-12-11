@@ -34,10 +34,10 @@ ctest --test-dir build --output-on-failure -j
 uv run pytest tests/ -q
 ```
 
-To run the full 232-molecule, 247-calculation adversarial trace and PySCF oracle matrix:
+To run the full 249-molecule, 255-calculation adversarial trace and PySCF oracle benchmark suite (writing `benchmarks/<arch>.jsonl` by default, or pass `--out <path>`):
 
 ```bash
-uv run python -m matrix --out /tmp/gdft-matrix
+uv run python -m tests.matrix
 ```
 
 ## Working with Checkpoints (`g16` CLI)

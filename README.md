@@ -86,9 +86,8 @@ See the 41 self-contained runnable walkthroughs in [`examples/README.md`](exampl
 - [`src/`](src/): Compiled C11 core (`core/`, `integrals/`, `scf/`, `xc/`, `sym/`, `geom/`, `analysis/`, `drv/`, `ckpt/`, `trc/`, `gpu/`).
 - [`ffi/python/gdft/`](ffi/python/gdft/): PySCF-compatible Python package (`gto`, `scf`, `dft`, `df`, `grad`, `hessian`, `mp`, `cc`, `tdscf`, `mcscf`, `geomopt`, `prop`, `lo`, `diel`, `solvent`, `semiempirical`, `symm`, `ad`, `ml`, `mlip`, `almo`, `sapt`, `topology`, `rttddft`, `nlr`, `afqmc`, `qmc`, `pbc`, `x2c`, `bridge`, `calculator`, `g16`, `vasp`, `qcschema`, `tools`, `errors`, `trace`) backed by auto-generated `_ffi.py`.
 - [`ffi/python/gdft/g16/`](ffi/python/gdft/g16/): Thin pure-Python Gaussian 16 front end (`g16` and `formchk` CLIs, `.gjf`/`.log`/`.fchk`/`.cube`/`.sdf` parsers in `gdft.g16.logparse`, embedded parser tables, and solvent tables) backed by `libgdft`.
-- [`matrix/`](matrix/): 232-molecule, 247-calculation adversarial trace and PySCF oracle verification matrix (`uv run python -m matrix --out <dir>`).
 - [`basis/`](basis/): Shipped Gaussian basis sets, auxiliary fitting sets, and ECP definitions (`.gbs`, `.ecp`).
-- [`tests/`](tests/): Strictly in-memory C (`ctest`) and Python/PySCF oracle suites (`tests/ffi/`, `tests/drv/`).
+- [`tests/`](tests/): Strictly in-memory C (`ctest`) and Python/PySCF oracle suites (`tests/ffi/`, `tests/drv/`), plus the 249-molecule, 255-calculation verification and benchmark suite in [`tests/matrix/`](tests/matrix/) (`uv run python -m tests.matrix`, writing `benchmarks/<arch>.jsonl` by default).
 - [`examples/`](examples/): 41 self-contained runnable Python examples covering DFT, units, optimization, TS/IRC, TD-DFT, correlated methods, solvation/EDA, biomolecular xTB/QM-MM, PBC, `gdft.g16`, DataFrame pipelines, and autodiff ([`examples/README.md`](examples/README.md)).
 - [`docs/`](docs/): Sphinx User Guides (`docs/guides/`) and Technical Reference (`extensions.md`, `api.md`, `reference.md`, `benchmarks.md`, `g16.md`, `custom.md`, `building.md`, `architecture.md`, `performance.md`, `gpu.md`).
 
@@ -99,7 +98,7 @@ cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j
 ctest --test-dir build --output-on-failure -j
 uv run pytest tests/ -q
-uv run python -m matrix --out /tmp/gdft-matrix
+uv run python -m tests.matrix
 ```
 
 ## Documentation

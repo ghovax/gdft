@@ -8,7 +8,7 @@ import gdft
 import numpy as np
 import pytest
 
-from matrix import MOLECULES, get_molecule
+from tests.matrix import MOLECULES, get_molecule
 
 pyscf = pytest.importorskip("pyscf")
 from pyscf import dft as pdft

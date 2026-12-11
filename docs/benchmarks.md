@@ -1,6 +1,6 @@
 # Benchmarks
 
-Absolute benchmark measurements for the curated verification matrix recorded from an uncontended serial sweep (`workers=1`, full CPU thread pool per calculation). All underlying numerical outputs (energies, gradients, Hessians, multipoles) are computed and returned in atomic units ($\mathrm{E_h}$, $a_0$, $\mathrm{E_h}/a_0$, $e\cdot a_0$).
+Absolute benchmark measurements for the curated benchmark suite recorded from an uncontended serial sweep (`workers=1`, full CPU thread pool per calculation). All underlying numerical outputs (energies, gradients, Hessians, multipoles) are computed and returned in atomic units ($\mathrm{E_h}$, $a_0$, $\mathrm{E_h}/a_0$, $e\cdot a_0$).
 
 ## Hardware and Build Configuration
 
@@ -15,13 +15,11 @@ Absolute benchmark measurements for the curated verification matrix recorded fro
 
 ## Suite Summary
 
-- **Total matrix cells:** 464
-- **Completed without error:** 461 / 464
-- **Converged:** 451 / 464
+- **Total benchmark cases:** 464
 - **Distinct basis sets covered:** 45
 - **Cumulative compute wall time:** 4184.1 s
-- **Median per-cell wall time:** 0.53 s
-- **Maximum peak RSS across all cells:** 12.354 GB
+- **Median per-case wall time:** 0.53 s
+- **Maximum peak RSS across all cases:** 12.354 GB
 
 ## Pure and Hybrid DFT (Medium to Large Molecules)
 
@@ -116,7 +114,7 @@ Absolute benchmark measurements for the curated verification matrix recorded fro
 | `gcn_aucl_1l_c1` | 18 | `sp_pbe` | `def2-svp` | 2.57 | 0.266 |
 | `gcn_pt_h2_1l_c1` | 19 | `sp_pbe` | `def2-svp` | 2.29 | 0.272 |
 
-## Full Matrix Results
+## Full Benchmark Results
 
 | Molecule | Atoms | Calculation | Basis | Wall Time (s) | Peak RSS (GB) |
 | --- | ---: | --- | --- | ---: | ---: |

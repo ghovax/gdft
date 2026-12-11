@@ -125,4 +125,4 @@
 
 - Fast in-memory C tests: `ctest --test-dir build --output-on-failure -j`
 - Fast in-memory Python FFI contract tests: `uv run pytest tests/ -q`
-- Full adversarial trace and PySCF oracle matrix across core, intermediate, and frontier tiers: `uv run python -m matrix --out <dir>`
+- Full adversarial trace and PySCF oracle benchmark suite across core, intermediate, and frontier tiers: `uv run python -m tests.matrix` (writes `benchmarks/<arch>.jsonl` by default, or pass `--out <path>`)
