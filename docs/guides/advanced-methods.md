@@ -4,7 +4,7 @@ Beyond standard DFT and wavefunction methods, `gdft` implements compiled C11 ker
 
 ## Shimazaki Dielectric-Dependent Hybrids (DDH / DD-DFT)
 
-Standard global hybrids use a fixed Hartree-Fock exchange fraction (for example, 20% in `B3LYP`). Dielectric-dependent hybrids determine the screened-exchange mixing parameters self-consistently from the molecule's own static dielectric constant $\varepsilon_\infty$ and average electron density $\bar{\rho}$ (Shimazaki & Asai, *Chem. Phys. Lett.* **466**, 91 (2008); *J. Chem. Phys.* **130**, 164702 (2009); Shimazaki & Nakajima, *J. Chem. Phys.* **141**, 114109 (2014); *Phys. Chem. Chem. Phys.* **17**, 12538 (2015)).
+Standard global hybrids use a fixed Hartree-Fock exchange fraction (for example, 20% in `b3lyp`). Dielectric-dependent hybrids determine the screened-exchange mixing parameters self-consistently from the molecule's own static dielectric constant $\varepsilon_\infty$ and average electron density $\bar{\rho}$ (Shimazaki & Asai, *Chem. Phys. Lett.* **466**, 91 (2008); *J. Chem. Phys.* **130**, 164702 (2009); Shimazaki & Nakajima, *J. Chem. Phys.* **141**, 114109 (2014); *Phys. Chem. Chem. Phys.* **17**, 12538 (2015)).
 
 In Python, inspect the analytical Shimazaki screening parameters via `gdft.diel.ddh_params` or run a self-consistent `DD-SVWN` / `DD-BLYP` calculation via `gdft.diel.dd_dft`:
 

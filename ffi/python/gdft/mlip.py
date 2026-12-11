@@ -28,14 +28,10 @@ from .semiempirical import GFN2XTB
 
 _F64_PTR = ctypes.POINTER(ctypes.c_double)
 _I32_PTR = ctypes.POINTER(ctypes.c_int)
-_BLAS_CACHE: Any = None
 
 
 def _default_blas_ptr() -> Any:
-    global _BLAS_CACHE
-    if _BLAS_CACHE is None:
-        _BLAS_CACHE = get_blas_ptr(Mole(atom="H 0 0 0", basis="sto-3g", spin=1).build())
-    return _BLAS_CACHE
+    return require_lib_gdft().gdft_default_blas()
 
 
 def _as_f64_arr(arr: Any, name: str, shape: tuple[int, ...] | None = None) -> np.ndarray:

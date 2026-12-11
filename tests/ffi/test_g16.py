@@ -209,10 +209,10 @@ def test_shimazaki_ddh_dipro() -> None:
     mol = gto.M(
         atom="O 0 0 0.1173; H 0 0.7572 -0.4692; H 0 -0.7572 -0.4692", basis="sto-3g"
     )
-    r_dd = diel.dd_dft(mol, method="DD-SVWN", nproc=2)
+    r_dd = diel.dd_dft(mol, method="dd-svwn", nproc=2)
     assert r_dd.converged and r_dd.e_tot is not None and np.isfinite(r_dd.e_tot)
 
-    r_diel = diel.dielectric(mol, method="B3LYP", nproc=2)
+    r_diel = diel.dielectric(mol, method="b3lyp", nproc=2)
     assert r_diel.converged and r_diel.e_tot is not None
     assert json.loads(r_diel.to_json())["converged"] is True
 
@@ -929,24 +929,6 @@ def test_dynamic_atom_counts_no_caps() -> None:
     )
     with pytest.raises(GDFTValidationError):
         bad_job.validate()
-
-
-def test_solid_harmonics_fg_shells() -> None:
-    """Verify _solid_harmonics is exact and full-rank for f and g shells."""
-    from gdft.dft import _solid_harmonics
-
-    rng = np.random.default_rng(42)
-    pts = rng.normal(size=(32, 3))
-    dx, dy, dz = pts[:, 0], pts[:, 1], pts[:, 2]
-    for ang in (3, 4):
-        sph = _solid_harmonics(ang, dx, dy, dz, cart=False)
-        crt = _solid_harmonics(ang, dx, dy, dz, cart=True)
-        assert sph.shape == (2 * ang + 1, 32)
-        assert crt.shape == ((ang + 1) * (ang + 2) // 2, 32)
-        assert np.linalg.matrix_rank(sph) == 2 * ang + 1
-        assert np.linalg.matrix_rank(crt) == (ang + 1) * (ang + 2) // 2
-        sph_2x = _solid_harmonics(ang, 2.0 * dx, 2.0 * dy, 2.0 * dz, cart=False)
-        assert np.allclose(sph_2x, (2.0**ang) * sph, atol=1e-12, rtol=1e-12)
 
 
 def test_g16_solvents_and_formchk() -> None:

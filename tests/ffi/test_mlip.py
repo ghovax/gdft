@@ -383,7 +383,7 @@ def test_mlip_active_learning_aimd_h2o_pbe() -> None:
         friction_au=0.0,
     )
     model = ACEModel(cfg, species_z=(1, 8))
-    oracle = make_dft_oracle(mol, xc="PBE", nthreads=2)
+    oracle = make_dft_oracle(mol, xc="pbe", nthreads=2)
     driver = ActiveLearningMD(model, oracle, mol_blas=mol)
 
     n_steps = 24
@@ -434,7 +434,7 @@ def test_mlip_delta_ml_xtb_langevin() -> None:
         rng_seed=7,
     )
     model = ACEModel(cfg, species_z=(1, 8))
-    oracle = make_dft_oracle(mol, xc="PBE", nthreads=2)
+    oracle = make_dft_oracle(mol, xc="pbe", nthreads=2)
     baseline = make_xtb_baseline(mol, nthreads=2)
     driver = ActiveLearningMD(model, oracle, baseline=baseline, mol_blas=mol)
 

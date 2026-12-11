@@ -130,29 +130,29 @@ _SMALL_GRAD_MOLS = [m for m in _CLOSED_MOLS if m[0] in ("H2", "LiH", "HF", "H2O"
 _POLAR_MOLS = [m for m in _CLOSED_MOLS if m[0] in ("LiH", "HF", "H2O", "NH3")]
 
 _DFT_PYSCF_MAP = {
-    "PBE": "pbe",
-    "BLYP": "blyp",
-    "SVWN": "svwn",
-    "TPSS": "tpss",
-    "B3LYP": "b3lyp",
-    "PBE0": "pbe0",
-    "CAM-B3LYP": "cam-b3lyp",
+    "pbe": "pbe",
+    "blyp": "blyp",
+    "svwn": "svwn",
+    "tpss": "tpss",
+    "b3lyp": "b3lyp",
+    "pbe0": "pbe0",
+    "cam-b3lyp": "cam-b3lyp",
 }
 
 _SCF_METHODS = [
-    "HF",
-    "UHF",
-    "ROHF",
-    "PBE",
-    "BLYP",
-    "SVWN",
-    "TPSS",
-    "B3LYP",
-    "PBE0",
-    "CAM-B3LYP",
-    "wB97X-D",
+    "hf",
+    "uhf",
+    "rohf",
+    "pbe",
+    "blyp",
+    "svwn",
+    "tpss",
+    "b3lyp",
+    "pbe0",
+    "cam-b3lyp",
+    "wb97x-d",
 ]
-_BASES = ["STO-3G", "3-21G", "6-31G", "6-31G(d)", "def2-SVP"]
+_BASES = ["sto-3g", "3-21g", "6-31g", "6-31g(d)", "def2-svp"]
 _ROUTE_PREFIXES = ["#", "#P", "#N", "#T", "#p", "#n", "#t"]
 
 _Z_MAP = {"H": 1, "Li": 3, "C": 6, "N": 7, "O": 8, "F": 9}
@@ -332,17 +332,17 @@ def _pyscf_scf(
         cart=_is_cart_basis(basis),
         verbose=0,
     )
-    mu = method.upper()
-    if mu == "HF":
+    ml = method.lower()
+    if ml == "hf":
         mf = (pscf.UHF(pmol) if mult > 1 else pscf.RHF(pmol)).density_fit(
             auxbasis="def2-universal-jkfit"
         )
-    elif mu == "UHF":
+    elif ml == "uhf":
         mf = pscf.UHF(pmol).density_fit(auxbasis="def2-universal-jkfit")
-    elif mu == "ROHF":
+    elif ml == "rohf":
         mf = pscf.ROHF(pmol).density_fit(auxbasis="def2-universal-jkfit")
-    elif mu in _DFT_PYSCF_MAP:
-        xc = _DFT_PYSCF_MAP[mu]
+    elif ml in _DFT_PYSCF_MAP:
+        xc = _DFT_PYSCF_MAP[ml]
         mf = (pdft.UKS(pmol, xc=xc) if mult > 1 else pdft.RKS(pmol, xc=xc)).density_fit(
             auxbasis="def2-universal-jkfit"
         )
@@ -428,8 +428,8 @@ def test_fuzz_scf_dft(
 @_SETTINGS_SMALL
 @given(
     mol_spec=st_perturbed_mol(_SMALL_GRAD_MOLS, allow_transform=False),
-    method=st.sampled_from(["HF", "PBE", "B3LYP"]),
-    basis=st.sampled_from(["STO-3G", "def2-SVP"]),
+    method=st.sampled_from(["hf", "pbe", "b3lyp"]),
+    basis=st.sampled_from(["sto-3g", "def2-svp"]),
     alpha=st.floats(
         min_value=0.0, max_value=2.0 * math.pi, allow_nan=False, allow_infinity=False
     ),
@@ -484,7 +484,7 @@ def test_fuzz_rigid_invariance(
         f"Translational invariance failed ({method}/{basis}): |{e_t} - {e0}| = {abs(e_t - e0):.3e}"
     )
     # Rotation + translation: HF < 1e-8 Ha; DFT atomic Lebedev grid has small lab-frame grid quadrature noise (< 2e-5 Ha)
-    rot_tol = 1e-8 if method == "HF" else 2e-5
+    rot_tol = 1e-8 if method == "hf" else 2e-5
     assert abs(e_rt - e0) < rot_tol, (
         f"Rotational invariance failed ({method}/{basis}): |{e_rt} - {e0}| = {abs(e_rt - e0):.3e}"
     )
@@ -493,8 +493,8 @@ def test_fuzz_rigid_invariance(
 @_SETTINGS_SMALL
 @given(
     mol_spec=st_perturbed_mol(_SMALL_GRAD_MOLS, allow_transform=True),
-    method=st.sampled_from(["HF", "PBE", "B3LYP"]),
-    basis=st.sampled_from(["STO-3G", "3-21G"]),
+    method=st.sampled_from(["hf", "pbe", "b3lyp"]),
+    basis=st.sampled_from(["sto-3g", "3-21g"]),
 )
 def test_fuzz_grad_hess_freq(
     mol_spec: tuple[str, int, int, list[tuple[str, tuple[float, float, float]]]],
@@ -521,8 +521,8 @@ def test_fuzz_grad_hess_freq(
         f"Gradient mismatch ({method}/{basis}, {_name}): max_diff={max_gdiff:.3e}"
     )
 
-    # Analytic Hessian (gdft Python API) + Harmonic Frequencies (g16 Freq) vs PySCF for HF/STO-3G
-    if method == "HF" and basis == "STO-3G":
+    # Analytic Hessian (gdft Python API) + Harmonic Frequencies (g16 Freq) vs PySCF for hf/sto-3g
+    if method == "hf" and basis == "sto-3g":
         gmol = gto.M(atom=_pyscf_atom(atoms), basis=basis, charge=charge, spin=mult - 1)
         gmf = scf.RHF(gmol, nthreads=2).density_fit().run()
         h_g = np.asarray(gmf.Hessian().kernel(), dtype=np.float64)
@@ -548,7 +548,7 @@ def test_fuzz_grad_hess_freq(
 @given(
     mol_spec=st_perturbed_mol(_SMALL_GRAD_MOLS, allow_transform=False),
     method=st.sampled_from(["MP2", "CCSD", "CCSD(T)", "TDA", "TD"]),
-    basis=st.sampled_from(["STO-3G", "3-21G"]),
+    basis=st.sampled_from(["sto-3g", "3-21g"]),
 )
 def test_fuzz_posthf_td(
     mol_spec: tuple[str, int, int, list[tuple[str, tuple[float, float, float]]]],

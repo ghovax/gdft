@@ -100,7 +100,6 @@ sdist.exclude = [
     "tests/scf",
     "tests/trc",
     "tests/xc",
-    "tests/ctest_cases.cmake",
     "docs",
     ".oracle",
     ".pytest_cache",

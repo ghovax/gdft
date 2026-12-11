@@ -64,7 +64,7 @@ def split_top_decls(src: str) -> list[str]:
     return out
 
 
-def clean_type(t: str) -> str:
+def norm_type(t: str) -> str:
     """Strip C type qualifiers (``const``, ``volatile``, ``restrict``) and normalize whitespace."""
     t = re.sub(r"\b(const|volatile|restrict|__restrict__)\b", "", t)
     t = re.sub(r"\s+", " ", t).strip()
@@ -73,13 +73,13 @@ def clean_type(t: str) -> str:
 
 def ctype_for(t: str, enums: set[str], structs: set[str], fnptrs: set[str]) -> str:
     """Map a C type string ``t`` to its corresponding ``ctypes`` expression string."""
-    t = clean_type(t)
+    t = norm_type(t)
     if t in ("void *", "const void *"):
         return "ctypes.c_void_p"
     if t in ("char *", "const char *"):
         return "ctypes.c_char_p"
     if t.endswith("*"):
-        base = clean_type(t[:-1])
+        base = norm_type(t[:-1])
         if base in ("void", "FILE"):
             return "ctypes.c_void_p"
         if base == "char":
@@ -145,7 +145,7 @@ def parse_fields(
         m = re.match(r"^(.*?)([*\s]+)(\w+)((?:\[[^\]]+\])*)$", first, re.DOTALL)
         if not m:
             continue
-        base_type = clean_type(m.group(1))
+        base_type = norm_type(m.group(1))
         stars0 = m.group(2).count("*")
         decls = [(stars0, m.group(3), m.group(4))]
         for extra in parts[1:]:
@@ -222,7 +222,7 @@ def generate() -> str:
         pm = re.match(r"^(?:extern\s+)?(.*?)(\bgdft_\w+)\s*\((.*)\)\s*;$", d, re.DOTALL)
         if not pm:
             continue
-        ret_t = clean_type(pm.group(1))
+        ret_t = norm_type(pm.group(1))
         fname = pm.group(2)
         args_s = pm.group(3).strip()
         if "..." in args_s:
@@ -237,7 +237,7 @@ def generate() -> str:
                 # Strip parameter name if present
                 am = re.match(r"^(.*?)(\b\w+)(\s*\[[^\]]*\])?$", a)
                 if am and not a.endswith("*"):
-                    cand_t = clean_type(am.group(1))
+                    cand_t = norm_type(am.group(1))
                     if cand_t and cand_t not in ("const", "struct", "enum"):
                         a = cand_t + (" *" if am.group(3) else "")
                 arg_types.append(ctype_for(a, enums, structs, fnptrs))

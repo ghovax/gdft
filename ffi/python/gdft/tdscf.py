@@ -568,10 +568,12 @@ class _TDBase:
         class _TDGradients(grad.Gradients):
             @property
             def state(self) -> int:
+                """Return the 1-based excited-state root index."""
                 return self.root
 
             @state.setter
             def state(self, value: int) -> None:
+                """Set the 1-based excited-state root index."""
                 self.root = int(value)
 
         return _TDGradients(self._scf, root=int(state), root_tda=self._is_tda, td_noneq=self.noneq_solv)

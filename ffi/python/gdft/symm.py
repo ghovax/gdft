@@ -34,14 +34,9 @@ param = SimpleNamespace(
     COOV_IRREP_ID_TABLE={"A1": 0, "A2": 1, "E1x": 2, "E1y": 3},
 )
 
-_CACHED_BLAS: Any = None
-
 
 def _default_blas_ptr() -> Any:
-    global _CACHED_BLAS
-    if _CACHED_BLAS is None:
-        _CACHED_BLAS = get_blas_ptr(Mole(atom="He 0 0 0", basis="sto-3g").build())
-    return _CACHED_BLAS
+    return require_lib_gdft().gdft_default_blas()
 
 
 def _extract_z_xyz(atoms: Mole | Any, unit: str = "Angstrom") -> tuple[np.ndarray, np.ndarray, Any]:

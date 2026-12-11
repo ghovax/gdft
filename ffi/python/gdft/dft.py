@@ -361,54 +361,6 @@ libxc = SimpleNamespace(
 )
 
 
-def _solid_harmonics(ang: int, dx: np.ndarray, dy: np.ndarray, dz: np.ndarray, cart: bool) -> np.ndarray:
-    """Evaluate exact real solid harmonics (or Cartesian monomials) for angular momentum ang, shape (nfn, npts)."""
-    npts = len(dx)
-    if ang == 0:
-        return np.full((1, npts), 1.0 / np.sqrt(4.0 * np.pi), dtype=np.float64)
-    if cart:
-        if ang == 1:
-            c1 = np.sqrt(3.0 / (4.0 * np.pi))
-            return c1 * np.stack([dx, dy, dz], axis=0)
-        px = [np.ones(npts, dtype=np.float64)]
-        py = [np.ones(npts, dtype=np.float64)]
-        pz = [np.ones(npts, dtype=np.float64)]
-        for _ in range(ang):
-            px.append(px[-1] * dx)
-            py.append(py[-1] * dy)
-            pz.append(pz[-1] * dz)
-        terms = [px[ix] * py[iy] * pz[ang - ix - iy] for ix in range(ang, -1, -1) for iy in range(ang - ix, -1, -1)]
-        return np.stack(terms, axis=0)
-    if ang == 1:
-        c1 = np.sqrt(3.0 / (4.0 * np.pi))
-        return c1 * np.stack([dx, dy, dz], axis=0)
-    r2 = dx * dx + dy * dy + dz * dz
-    r_prev: dict[int, np.ndarray] = {}
-    r_curr: dict[int, np.ndarray] = {0: np.ones(npts, dtype=np.float64)}
-    for l_cur in range(1, ang + 1):
-        r_next: dict[int, np.ndarray] = {}
-        fac_s = np.sqrt((2.0 * l_cur - 1.0) / (2.0 * l_cur))
-        if l_cur == 1:
-            r_next[1] = dx
-            r_next[-1] = dy
-            r_next[0] = dz
-        else:
-            r_next[l_cur] = fac_s * (dx * r_curr[l_cur - 1] - dy * r_curr[-(l_cur - 1)])
-            r_next[-l_cur] = fac_s * (dy * r_curr[l_cur - 1] + dx * r_curr[-(l_cur - 1)])
-            for m in range(-(l_cur - 1), l_cur):
-                am = abs(m)
-                denom = np.sqrt(float((l_cur + am) * (l_cur - am)))
-                term = (2.0 * l_cur - 1.0) * dz * r_curr[m]
-                if am <= l_cur - 2:
-                    c_prev = np.sqrt(float((l_cur - 1 + am) * (l_cur - 1 - am)))
-                    term = term - c_prev * r2 * r_prev[m]
-                r_next[m] = term / denom
-        r_prev = r_curr
-        r_curr = r_next
-    norm = np.sqrt((2.0 * ang + 1.0) / (4.0 * np.pi))
-    return norm * np.stack([r_curr[m] for m in range(-ang, ang + 1)], axis=0)
-
-
 class NumInt:
     """Numerical integration driver mirroring ``pyscf.dft.numint.NumInt`` (C11-backed)."""
 
@@ -1120,8 +1072,7 @@ def _run_custom_xc_job(
     saved_xc = mf.xc
     mf.xc = "pbe"
     try:
-        # Custom Python CFUNCTYPE XC callbacks execute serialized on the main thread when invoked from C.
-        job, _inp, func, _buf = _c_job_mf(mf, nthreads=1)
+        job, _inp, func, _buf = _c_job_mf(mf)
     finally:
         mf.xc = saved_xc
 

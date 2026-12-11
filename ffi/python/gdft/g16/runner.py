@@ -227,49 +227,22 @@ def _run_counterpoise(job: G16Job, mol: Mole) -> tuple[float, float, list[str], 
 
 def _eckart_modes(mol: Mole, hess_2d: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     r"""Compute Eckart-projected mass-weighted normal modes (nmode, 3*natm), frequencies (:math:`\mathrm{cm}^{-1}`), and masses (amu)."""
-    natm = mol.natm
-    nx = 3 * natm
+    from .. import hessian as _hessian
+
     masses = np.asarray(mol.atom_mass_list(), dtype=np.float64)
+    ha = _hessian.thermo.harmonic_analysis(
+        mol,
+        hess_2d,
+        exclude_trans=True,
+        exclude_rot=True,
+        imaginary_freq=False,
+    )
+    wnum = np.asarray(ha["freq_wavenumber"], dtype=np.float64)
+    red_m = np.asarray(ha["reduced_mass"], dtype=np.float64)
+    norm_mode = np.asarray(ha["norm_mode"], dtype=np.float64).reshape(len(wnum), 3 * mol.natm)
     sqrt_m = np.repeat(np.sqrt(masses), 3)
-    xyz = np.asarray(mol.atom_coords(unit="Bohr"), dtype=np.float64)
-    com = np.sum(masses[:, None] * xyz, axis=0) / float(np.sum(masses))
-    r = xyz - com[None, :]
-
-    basis_tr: list[np.ndarray] = []
-    for axis in range(3):
-        v = np.zeros(nx, dtype=np.float64)
-        v[axis::3] = np.sqrt(masses)
-        basis_tr.append(v)
-    for axis in range(3):
-        e = np.zeros(3, dtype=np.float64)
-        e[axis] = 1.0
-        rot = np.cross(r, e[None, :]) * np.sqrt(masses)[:, None]
-        v = rot.reshape(nx)
-        if float(np.linalg.norm(v)) > 1e-8:
-            basis_tr.append(v)
-
-    q_tr, _ = np.linalg.qr(np.column_stack(basis_tr))
-    keep_cols = [k for k in range(q_tr.shape[1]) if float(np.linalg.norm(q_tr[:, k])) > 1e-8]
-    q_tr = q_tr[:, keep_cols]
-    proj = np.eye(nx, dtype=np.float64) - q_tr @ q_tr.T
-
-    hmw = np.asarray(hess_2d, dtype=np.float64) / np.outer(sqrt_m, sqrt_m)
-    hmw = 0.5 * (hmw + hmw.T)
-    h_proj = proj @ hmw @ proj
-    h_proj = 0.5 * (h_proj + h_proj.T)
-    evals, evecs = np.linalg.eigh(h_proj)
-
-    # Filter out the translational/rotational zero-eigenvalue modes by overlap with q_tr
-    tr_overlap = np.sum((q_tr.T @ evecs) ** 2, axis=0)
-    vib_idx = [i for i in range(nx) if tr_overlap[i] < 0.5]
-    nmode = len(vib_idx)
-    modes = np.zeros((nmode, nx), dtype=np.float64)
-    wnum = np.zeros(nmode, dtype=np.float64)
-    scale_cm = _units.HARTREE_CM / math.sqrt(_units.AMU_ME)
-    for k, idx in enumerate(vib_idx):
-        modes[k] = evecs[:, idx]
-        ev = float(evals[idx])
-        wnum[k] = math.sqrt(ev) * scale_cm if ev >= 0.0 else -math.sqrt(-ev) * scale_cm
+    inv_sqrt_red = np.where(red_m > 0.0, 1.0 / np.sqrt(np.maximum(red_m, 1e-30)), 0.0)
+    modes = (norm_mode * inv_sqrt_red[:, None]) * sqrt_m[None, :]
     return modes, wnum, masses
 
 
