@@ -7,8 +7,8 @@
 #include <stdlib.h>
 #include <string.h>
 
-extern int gdft_nmr_cphf(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, int force_cosx,
-    double *u_vo_out, double *s1_oo_out, double *s1_ao_out);
+extern int gdft_nmr_cphf_grid(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, const gdft_grid *pre_grid,
+    int force_cosx, double *u_vo_out, double *s1_oo_out, double *s1_ao_out);
 
 /* Physical constants in atomic units and CGS conversion for VCD rotational strengths. */
 static const double _VCD_AMU_TO_ME = 1822.888486209;
@@ -445,11 +445,11 @@ int gdft_vcd_roa_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, 
             mwc[x * nmode + k] = modes[k * nx + x] * inv_s;
     }
 
-    /* Solve magnetic-field GIAO CPHF (reusing nmr.c) and nuclear CPHF (via gdft_hess_run_nuc). */
-    int status = gdft_nmr_cphf(w, job, m, 0, u_mag_vo, s1_oo, NULL);
+    /* Build XC grid once and share across magnetic-field GIAO CPHF, nuclear CPHF, and ROA. */
     gdft_grid grid = { 0 };
-    if (!status && job->func->is_dft)
+    if (job->func->is_dft)
         gdft_grid_init_job(&grid, m, job, 1, nth);
+    int status = gdft_nmr_cphf_grid(w, job, m, job->func->is_dft ? &grid : NULL, 0, u_mag_vo, s1_oo, NULL);
 
     gdft_cphf_nuc nuc = { 0 };
     double *tmp_hess = gdft_take((size_t)(nx * nx) * sizeof(double));

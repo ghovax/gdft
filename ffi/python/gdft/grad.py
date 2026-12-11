@@ -162,18 +162,38 @@ class MP2Gradients:
             assert self.de is not None
             return self.de
 
-        from .ad import mp2_vjp
+        from .ad import _c_job_mf
+        from .errors import GDFTError
         from .scf import _resolve_nthreads
 
-        if not getattr(self.base, "converged", False) and hasattr(self.base, "kernel"):
-            self.base.kernel()
-        self.e_tot = float(getattr(self.base, "e_tot", 0.0))
+        self._scf.validate()
+        lib = require_lib_gdft()
         nth = max(_resolve_nthreads(getattr(self._scf, "nthreads", 0)), 1)
-        self.de = mp2_vjp(self._scf, dL_dE=1.0, nthreads=nth)
-        base_conv = bool(getattr(self.base, "converged", True))
-        scf_conv = bool(getattr(self._scf, "converged", True))
-        self.converged = bool(base_conv and scf_conv and self.de is not None and np.all(np.isfinite(self.de)))
-        return self.de
+        job, _inp, func, _buf = _c_job_mf(self._scf, nthreads=nth)
+        try:
+            job.post_hf = 1
+            job.ncore = int(getattr(self.base, "frozen", 0))
+            if self._scf._c_res is not None and self._scf._c_res.ckpt.dens:
+                job.guess = ctypes.pointer(self._scf._c_res.ckpt)
+            natm = self.mol.natm
+            grad_buf = np.zeros((natm, 3), dtype=np.float64)
+            res = ffi.gdft_res()
+            res.grad = grad_buf.ctypes.data_as(ctypes.POINTER(ctypes.c_double))
+            rc = lib.gdft_job_run(ctypes.byref(job), ctypes.c_int(ffi.GDFT_FORCE), None, ctypes.byref(res))
+            if rc != 0:
+                raise GDFTError(f"MP2Gradients single-pass evaluation failed (rc={rc})")
+            self.e_tot = float(res.energy)
+            self.de = grad_buf
+            if hasattr(self.base, "e_tot"):
+                self.base.e_tot = float(res.energy)
+            if hasattr(self.base, "e_corr"):
+                self.base.e_corr = float(res.e_corr)
+            if hasattr(self.base, "converged"):
+                self.base.converged = not bool(res.scf_unconv)
+            self.converged = bool(not res.scf_unconv and np.all(np.isfinite(self.de)))
+            return self.de
+        finally:
+            lib.gdft_func_close(func)
 
     grad = kernel
 

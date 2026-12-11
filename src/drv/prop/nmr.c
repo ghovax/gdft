@@ -263,17 +263,21 @@ static int nmr_df_g1(const gdft_blas *bl, const gdft_wfn *w, const gdft_mol *m, 
 }
 
 static int nmr_xc_g1(const gdft_blas *bl, const gdft_wfn *w, const gdft_job *job, const gdft_mol *m,
-    const double *env, int nthreads, double *f1_out) {
+    const gdft_grid *pre_grid, const double *env, int nthreads, double *f1_out) {
     if (!bl || !w || !job || !m || !job->func || !job->func->is_dft || !f1_out)
         return 0;
     const int level = job->func->level;
     const int64_t n = w->n, nn = n * n;
     gdft_grid grid;
     memset(&grid, 0, sizeof(grid));
-    gdft_grid_init_job(&grid, m, job, 1, nthreads);
+    const int own_grid = (pre_grid == NULL);
+    if (own_grid)
+        gdft_grid_init_job(&grid, m, job, 1, nthreads);
+    else
+        grid = *pre_grid;
     const int64_t npt = grid.xc_grid.blks[grid.xc_grid.nblk];
     if (npt <= 0) {
-        gdft_grid_free(&grid);
+        if (own_grid) gdft_grid_free(&grid);
         return 0;
     }
     const gdft_mark mk = gdft_arena_mark();
@@ -289,12 +293,12 @@ static int nmr_xc_g1(const gdft_blas *bl, const gdft_wfn *w, const gdft_job *job
     if (!r_fld || !exc || !vr || !q_fld || !q_ao || !ao_atm
         || (level >= 1 && (!sigma || !vs)) || (level >= 2 && !vt)) {
         gdft_arena_free(mk);
-        gdft_grid_free(&grid);
+        if (own_grid) gdft_grid_free(&grid);
         return -1;
     }
     if (gdft_xc_dens(&m->xc_basis, &grid.xc_grid, bl, 1, level, w->D_f, nthreads, r_fld) != 0) {
         gdft_arena_free(mk);
-        gdft_grid_free(&grid);
+        if (own_grid) gdft_grid_free(&grid);
         return -1;
     }
     const double *rho = r_fld;
@@ -330,7 +334,7 @@ static int nmr_xc_g1(const gdft_blas *bl, const gdft_wfn *w, const gdft_job *job
     }
     if (gdft_xc_integrate(&m->xc_basis, &grid.xc_grid, bl, 3, level, q_fld, nthreads, q_ao) != 0) {
         gdft_arena_free(mk);
-        gdft_grid_free(&grid);
+        if (own_grid) gdft_grid_free(&grid);
         return -1;
     }
     for (int sh = 0; sh < m->nbas; sh++) {
@@ -357,13 +361,13 @@ static int nmr_xc_g1(const gdft_blas *bl, const gdft_wfn *w, const gdft_job *job
         }
     }
     gdft_arena_free(mk);
-    gdft_grid_free(&grid);
+    if (own_grid) gdft_grid_free(&grid);
     return 0;
 }
 
 /* Assemble GIAO 1e + 2e DF + XC magnetic RHS, S1_oo, and S1_ov in the MO basis. */
-static int nmr_build_rhs(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, const double *env,
-    const double *occ, const double *virt, int nth, double *s1_ao_out, double *s1_oo, double *rhs) {
+static int nmr_build_rhs(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, const gdft_grid *pre_grid,
+    const double *env, const double *occ, const double *virt, int nth, double *s1_ao_out, double *s1_oo, double *rhs) {
     const gdft_cint *ci = job->ci;
     const gdft_blas *bl = job->bl;
     const int64_t n = w->n, nmo = w->nmo, nn = n * n;
@@ -414,7 +418,7 @@ static int nmr_build_rhs(const gdft_wfn *w, const gdft_job *job, const gdft_mol 
         return -1;
     }
     if (fs.is_dft)
-        nmr_xc_g1(bl, w, job, m, env, nth, f1);
+        nmr_xc_g1(bl, w, job, m, pre_grid, env, nth, f1);
 
     for (int b = 0; b < 3; b++) {
         bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, o, n, 1.0, s1 + b * nn, n, occ, o, 0.0, tmp, o);
@@ -563,8 +567,8 @@ static int nmr_solve_bpcg(const gdft_wfn *w, const gdft_job *job, const gdft_mol
 
 /* Coupled magnetic-field GIAO CPHF solver: computes U^(1),b_{vo} (3, v, o), S^(1),b_{oo} (3, o, o),
  * and optionally S^(1),b_{ao} (3, n, n) for GIAO-NMR and GIAO-VCD/ROA. */
-int gdft_nmr_cphf(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, int force_cosx,
-    double *u_vo_out, double *s1_oo_out, double *s1_ao_out) {
+int gdft_nmr_cphf_grid(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, const gdft_grid *pre_grid,
+    int force_cosx, double *u_vo_out, double *s1_oo_out, double *s1_ao_out) {
     (void)force_cosx;
     const gdft_cint *ci = job->ci;
     if (!ci->giao_irjxp || !ci->igovlp || !ci->igkin || !ci->ignuc || m->nspin != 1)
@@ -593,7 +597,7 @@ int gdft_nmr_cphf(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, int
             virt[mu * v + a] = w->C_f[mu * nmo + o + a];
     }
 
-    int st = nmr_build_rhs(w, job, m, env, occ, virt, nth, s1_ao_out, s1_oo, rhs);
+    int st = nmr_build_rhs(w, job, m, pre_grid, env, occ, virt, nth, s1_ao_out, s1_oo, rhs);
     if (!st)
         st = nmr_solve_bpcg(w, job, m, occ, virt, s1_oo, rhs, nth, u_vo);
     if (!st) {
@@ -604,6 +608,11 @@ int gdft_nmr_cphf(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, int
     }
     gdft_arena_free(amark);
     return st;
+}
+
+int gdft_nmr_cphf(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, int force_cosx,
+    double *u_vo_out, double *s1_oo_out, double *s1_ao_out) {
+    return gdft_nmr_cphf_grid(w, job, m, NULL, force_cosx, u_vo_out, s1_oo_out, s1_ao_out);
 }
 
 int gdft_nmr_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, gdft_spec *spec) {

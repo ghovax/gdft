@@ -1444,11 +1444,12 @@ static int sella_pes_core(const gdft_blas *bl, const gdft_sella_cfg *cfg, gdft_o
 
 typedef struct {
     const gdft_job *job;
+    gdft_warm warm;
 } sella_job_ctx;
 
 static int sella_job_pes(int dof, const double *x, double *e, double *grad, void *vctx) {
     (void)dof;
-    const sella_job_ctx *c = (const sella_job_ctx *)vctx;
+    sella_job_ctx *c = (sella_job_ctx *)vctx;
     gdft_job dj = *c->job;
     dj.xyz = (double *)x;
     dj.nosymm = 1;
@@ -1458,7 +1459,7 @@ static int sella_job_pes(int dof, const double *x, double *e, double *grad, void
     dj.on_td = NULL;
     gdft_res dr = { 0 };
     dr.grad = grad;
-    if (gdft_job_run(&dj, GDFT_FORCE, NULL, &dr) != 0)
+    if (gdft_job_run(&dj, GDFT_FORCE, &c->warm, &dr) != 0)
         return -1;
     *e = dr.energy;
     return 0;
@@ -1473,8 +1474,10 @@ int gdft_opt_sella_run(const gdft_job *job, const gdft_sella_cfg *cfg_opt, doubl
     cfg.dof = 3 * job->natm;
     if (cfg.nthreads <= 0)
         cfg.nthreads = job->nthreads;
-    sella_job_ctx ctx = { .job = job };
-    return sella_pes_core(job->bl, &cfg, sella_job_pes, &ctx, xyz_inout, out);
+    sella_job_ctx ctx = { .job = job, .warm = { NULL, 0 } };
+    const int rc = sella_pes_core(job->bl, &cfg, sella_job_pes, &ctx, xyz_inout, out);
+    free(ctx.warm.dens);
+    return rc;
 }
 
 int gdft_opt_sella_pes(const gdft_sella_cfg *cfg, gdft_opt_pes_fn pes_fn, void *pes_ctx,

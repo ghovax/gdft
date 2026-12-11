@@ -5,19 +5,28 @@ Internal ``libgdft`` calculations run in atomic units and are converted at the A
 
 from __future__ import annotations
 
+import contextlib
+import ctypes
 from typing import Any, ClassVar
 
 import numpy as np
 from ase.calculators.calculator import Calculator, all_changes
 
+from . import _ffi as ffi
+from ._bridge import require_lib_gdft
 from ._units import AU_DEBYE as DEBYE_PER_AU
 from ._units import BOHR as ANG_PER_BOHR
 from ._units import HARTREE_EV as HARTREE_TO_EV
 from .dft import RKS, UKS
+from .errors import GDFTError
 from .gto import Mole
 from .scf import RHF, UHF, _resolve_nthreads, _SCFBase
 
 _STRESS_AU_TO_EV_ANG3 = HARTREE_TO_EV / (ANG_PER_BOHR**3)
+
+_LIBC_FREE = ctypes.CDLL(None).free
+_LIBC_FREE.argtypes = [ctypes.c_void_p]
+_LIBC_FREE.restype = None
 
 
 class GDFTCalculator(Calculator):
@@ -65,6 +74,21 @@ class GDFTCalculator(Calculator):
             c_loc=c_loc,
             **kwargs,
         )
+        self._warm: ffi.gdft_warm | None = None
+        self._warm_key: tuple[Any, ...] | None = None
+
+    def _clear_warm(self) -> None:
+        w = getattr(self, "_warm", None)
+        if w is not None and w.dens:
+            _LIBC_FREE(ctypes.cast(w.dens, ctypes.c_void_p))
+            w.dens = None
+            w.size = 0
+        self._warm = None
+        self._warm_key = None
+
+    def __del__(self) -> None:
+        with contextlib.suppress(AttributeError, TypeError):
+            self._clear_warm()
 
     def _build_mf(self, atoms: Any) -> _SCFBase:
         syms = atoms.get_chemical_symbols()
@@ -144,16 +168,70 @@ class GDFTCalculator(Calculator):
         if hasattr(self.atoms, "pbc") and bool(np.any(self.atoms.pbc)):
             self._calculate_periodic(self.atoms, props)
             return
+        from .ad import _c_job_mf
+
         mf = self._build_mf(self.atoms)
-        e_ha = mf.kernel()
-        self.results["energy"] = float(e_ha) * HARTREE_TO_EV
-        self.results["dipole"] = mf.dip_moment(unit="AU") * ANG_PER_BOHR
-        _, chg = mf.mulliken_pop()
-        self.results["charges"] = chg
-        if "forces" in props:
-            grad_au = mf.nuc_grad_method().kernel()
-            # Force = -dE/dR; convert Hartree/bohr to eV/Angstrom
-            self.results["forces"] = -grad_au * (HARTREE_TO_EV / ANG_PER_BOHR)
+        p = self.parameters
+        warm_key = (
+            tuple(self.atoms.get_chemical_symbols()),
+            str(p["basis"]),
+            str(p.get("xc")),
+            int(p["charge"]),
+            int(p["spin"]),
+            str(p.get("solvent")),
+            str(p.get("solv_model", "iefpcm")),
+            str(p.get("dispersion")),
+        )
+        if self._warm is None or self._warm_key != warm_key:
+            self._clear_warm()
+            self._warm = ffi.gdft_warm()
+            self._warm_key = warm_key
+
+        mf.validate()
+        lib = require_lib_gdft()
+        nth = max(_resolve_nthreads(int(p["nthreads"])), 1)
+        job, _inp, func, _buf = _c_job_mf(mf, nthreads=nth)
+        try:
+            natm = mf.mol.natm
+            ncap = max(4096, int(mf.mol.nao_nr()))
+            eps = np.zeros(ncap, dtype=np.float64)
+            irr = np.zeros(ncap, dtype=np.int32)
+            cond = np.zeros((natm, natm), dtype=np.float64)
+            eps_b = np.zeros(ncap, dtype=np.float64)
+            irr_b = np.zeros(ncap, dtype=np.int32)
+            spin = np.zeros((natm, natm), dtype=np.float64)
+            prop = ffi.gdft_prop()
+            prop.cap = ncap
+            prop.eps = eps.ctypes.data_as(ctypes.POINTER(ctypes.c_double))
+            prop.irr = irr.ctypes.data_as(ctypes.POINTER(ctypes.c_int))
+            prop.cond = cond.ctypes.data_as(ctypes.POINTER(ctypes.c_double))
+            prop.eps_b = eps_b.ctypes.data_as(ctypes.POINTER(ctypes.c_double))
+            prop.irr_b = irr_b.ctypes.data_as(ctypes.POINTER(ctypes.c_int))
+            prop.spin = spin.ctypes.data_as(ctypes.POINTER(ctypes.c_double))
+
+            res = ffi.gdft_res()
+            res.prop = ctypes.pointer(prop)
+            need_forces = "forces" in props
+            grad_au = np.zeros((natm, 3), dtype=np.float64) if need_forces else None
+            if grad_au is not None:
+                res.grad = grad_au.ctypes.data_as(ctypes.POINTER(ctypes.c_double))
+            work = ffi.GDFT_FORCE if need_forces else ffi.GDFT_SP
+            rc = lib.gdft_job_run(ctypes.byref(job), ctypes.c_int(work), ctypes.byref(self._warm), ctypes.byref(res))
+            if rc != 0:
+                raise GDFTError(f"GDFTCalculator single-pass evaluation failed (rc={rc})")
+
+            self.results["energy"] = float(res.energy) * HARTREE_TO_EV
+            self.results["dipole"] = np.array([prop.mom[0], prop.mom[1], prop.mom[2]], dtype=np.float64) * ANG_PER_BOHR
+            z_eff = np.array(
+                [0.0 if gh else float(zi) for zi, gh in zip(mf.mol.atom_charges(), mf.mol._ghost, strict=True)],
+                dtype=np.float64,
+            )
+            self.results["charges"] = z_eff - cond.sum(axis=1)
+            if grad_au is not None:
+                # Force = -dE/dR; convert Hartree/bohr to eV/Angstrom
+                self.results["forces"] = -grad_au * (HARTREE_TO_EV / ANG_PER_BOHR)
+        finally:
+            lib.gdft_func_close(func)
 
 
 class GFN2XTBCalculator(Calculator):

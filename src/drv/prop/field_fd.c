@@ -9,6 +9,7 @@
 #include "../../../include/gdft/gdft_resp.h"
 #include "../priv.h"
 #include "gdft_arena.h"
+#include <stdlib.h>
 
 enum { _FIELD_FD_NAXIS = 3 };
 static const double _FIELD_FD_STEP = 1e-4; /* default field step in a.u., Gaussian Step N=1 */
@@ -30,7 +31,7 @@ void gdft_field_fd_diff(const double mu_p[3], const double mu_m[3], double f, do
 }
 
 /* total dipole (nuclear minus electronic, atomic units) of one field-displaced SCF point */
-static int field_dipole(const gdft_job *job, int axis, double f, double *mu) {
+static int field_dipole(const gdft_job *job, gdft_warm *warm, int axis, double f, double *mu) {
     if (!job || !mu || axis < 0 || axis > 2)
         return -1;
     if (!job->ci || !job->ci->r)
@@ -68,7 +69,7 @@ static int field_dipole(const gdft_job *job, int axis, double f, double *mu) {
     }
     gdft_res res = { 0 };
     res.prop = &prop;
-    const int st = gdft_job_run(&dj, GDFT_SP, NULL, &res);
+    const int st = gdft_job_run(&dj, GDFT_SP, warm, &res);
     const int ok = st == 0 && !res.scf_unconv;
     if (ok)
         for (int i = 0; i < _FIELD_FD_NAXIS; i++)
@@ -99,14 +100,19 @@ int gdft_field_fd_run(const gdft_job *job, double field, double *alpha) {
     const double f = field_step(job, field);
     if (f < _FIELD_FD_MIN)
         return -1;
+    gdft_warm warm = { NULL, 0 };
+    int rc = 0;
     for (int j = 0; j < _FIELD_FD_NAXIS; j++) {
         double mu_p[3] = { 0.0, 0.0, 0.0 }, mu_m[3] = { 0.0, 0.0, 0.0 }, col[3] = { 0.0, 0.0, 0.0 };
-        if (field_dipole(job, j, f, mu_p) || field_dipole(job, j, -f, mu_m))
-            return -1;
+        if (field_dipole(job, &warm, j, f, mu_p) || field_dipole(job, &warm, j, -f, mu_m)) {
+            rc = -1;
+            break;
+        }
         gdft_field_fd_diff(mu_p, mu_m, f, col);
         for (int i = 0; i < _FIELD_FD_NAXIS; i++)
             alpha[3 * i + j] = col[i];
     }
-    return 0;
+    free(warm.dens);
+    return rc;
 }
 

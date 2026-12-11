@@ -150,14 +150,8 @@ typedef struct {
     int dof;
     int ready;
     double *hess; /* cached analytic CPHF/D-CPSCF Hessian operator action */
+    gdft_warm warm;
 } mt_an_ctx_t;
-
-static int mt_an_dcpscf_g(void *vctx, const double *D_ao, double *G_ao) {
-    (void)vctx;
-    (void)D_ao;
-    (void)G_ao;
-    return 0;
-}
 
 /* Analytic directional H*v callback backed by CPHF / D-CPSCF (gdft_hess_run_nuc + gdft_dcpscf_solve). */
 static int mt_analytic_hv(int dof, const double *v, double *hv, void *vctx) {
@@ -185,7 +179,7 @@ static int mt_analytic_hv(int dof, const double *v, double *hv, void *vctx) {
         }
         gdft_grid grid;
         memset(&grid, 0, sizeof(grid));
-        const int is_dft = (pt.func != NULL);
+        const int is_dft = (pt.func != NULL && pt.func->is_dft);
         if (is_dft)
             gdft_grid_init_job(&grid, &m, &pt, 1, pt.nthreads > 0 ? pt.nthreads : 1);
         gdft_wfn w;
@@ -193,7 +187,7 @@ static int mt_analytic_hv(int dof, const double *v, double *hv, void *vctx) {
         gdft_res scf_res;
         memset(&scf_res, 0, sizeof(scf_res));
         double mark = now_sec();
-        int rc = gdft_scf_run(&w, &pt, &m, is_dft ? &grid : NULL, NULL, 0, &scf_res, &mark);
+        int rc = gdft_scf_run(&w, &pt, &m, is_dft ? &grid : NULL, &ctx->warm, 0, &scf_res, &mark);
         if (rc == 0 && !scf_res.scf_unconv) {
             gdft_freq freq;
             memset(&freq, 0, sizeof(freq));
@@ -213,6 +207,7 @@ static int mt_analytic_hv(int dof, const double *v, double *hv, void *vctx) {
         ctx->ready = 1;
     }
     const int nth = (ctx->job->nthreads > 0) ? ctx->job->nthreads : 1;
+    (void)nth;
 #pragma omp parallel for schedule(static) num_threads(nth) if (nth > 1 && dof > 32)
     for (int i = 0; i < dof; i++) {
         double s = 0.0;
@@ -300,7 +295,7 @@ int gdft_mode_track_run(const gdft_job *job, const double *mass_amu, const doubl
     memcpy(B, target, (size_t)dof * sizeof(double));
 
     mt_fd_ctx_t fd_ctx = { .job = job, .fd_step = (cfg && cfg->fd_step > 0.0) ? cfg->fd_step : 1.0e-4, .warm = { NULL, 0 } };
-    mt_an_ctx_t an_ctx = { .job = job, .dof = dof, .ready = 0, .hess = NULL };
+    mt_an_ctx_t an_ctx = { .job = job, .dof = dof, .ready = 0, .hess = NULL, .warm = { NULL, 0 } };
     gdft_hv_cb hv_cb = (cfg && cfg->hv_cb) ? cfg->hv_cb : ((cfg && cfg->use_analytic_hv) ? mt_analytic_hv : mt_fd_hv);
     void *hv_ctx = (cfg && cfg->hv_cb) ? cfg->hv_ctx : ((cfg && cfg->use_analytic_hv) ? (void *)&an_ctx : (void *)&fd_ctx);
 
@@ -413,6 +408,7 @@ int gdft_mode_track_run(const gdft_job *job, const double *mass_amu, const doubl
         out->res_norm = best_res;
     }
     free(an_ctx.hess);
+    free(an_ctx.warm.dens);
     free(fd_ctx.warm.dens);
     { gdft_arena_free(_am); return status; }
 }
@@ -562,6 +558,7 @@ int gdft_hutchpp_zpe(const gdft_job *job, const double *mass_amu, const gdft_hut
     if (!status && rem_dim > 0 && g > 0) {
         double sum_q = 0.0;
         const int nth = (job && job->nthreads > 0) ? job->nthreads : 1;
+        (void)nth;
 #pragma omp parallel for schedule(static) num_threads(nth) if (nth > 1 && dof > 512)
         for (int i = 0; i < dof; i++)
             v[i] = 0.0;

@@ -87,7 +87,7 @@ static int fmo_run_subsystem(const gdft_job *parent_job, const gdft_mol *parent_
     }
     gdft_grid sub_grid;
     memset(&sub_grid, 0, sizeof(sub_grid));
-    const int need_grid = (sub_job.func != NULL);
+    const int need_grid = (sub_job.func != NULL && sub_job.func->is_dft);
     if (need_grid)
         gdft_grid_init_job(&sub_grid, &sub_mol, &sub_job, 0, sub_job.nthreads > 0 ? sub_job.nthreads : 1);
 
@@ -157,6 +157,176 @@ static int fmo_run_subsystem(const gdft_job *parent_job, const gdft_mol *parent_
     return 0;
 }
 
+typedef struct {
+    gdft_job job;
+    gdft_mol mol;
+    gdft_grid grid;
+    gdft_warm warm;
+    int need_grid;
+    int n_sub_atm;
+    int n_spec_atm;
+    int *new_to_old;
+    int *spec_atoms;
+    int *sub_z;
+    double *sub_xyz;
+    int init_ok;
+} fmo_mono_cache_t;
+
+static void fmo_mono_cache_free(fmo_mono_cache_t *mc) {
+    if (!mc)
+        return;
+    free(mc->warm.dens);
+    if (mc->init_ok) {
+        if (mc->need_grid)
+            gdft_grid_free(&mc->grid);
+        gdft_mol_free(&mc->mol);
+    }
+    free(mc->new_to_old);
+    free(mc->spec_atoms);
+    free(mc->sub_z);
+    free(mc->sub_xyz);
+    memset(mc, 0, sizeof(*mc));
+}
+
+static int fmo_mono_cache_init(fmo_mono_cache_t *mc, const gdft_job *parent_job, const gdft_mol *parent_mol,
+    const int *atom_frag, int frag_id) {
+    memset(mc, 0, sizeof(*mc));
+    const int natm = parent_mol->natm;
+    int n_sub = 0, n_spec = 0;
+    for (int a = 0; a < natm; a++) {
+        if (atom_frag[a] == frag_id)
+            n_sub++;
+        else
+            n_spec++;
+    }
+    if (n_sub <= 0)
+        return -1;
+    mc->n_sub_atm = n_sub;
+    mc->n_spec_atm = n_spec;
+    mc->new_to_old = malloc((size_t)n_sub * sizeof(int));
+    mc->spec_atoms = n_spec > 0 ? malloc((size_t)n_spec * sizeof(int)) : NULL;
+    mc->sub_z = malloc((size_t)n_sub * sizeof(int));
+    mc->sub_xyz = malloc((size_t)(3 * n_sub) * sizeof(double));
+    if (!mc->new_to_old || (n_spec > 0 && !mc->spec_atoms) || !mc->sub_z || !mc->sub_xyz) {
+        fmo_mono_cache_free(mc);
+        return -1;
+    }
+    int si = 0, sp = 0;
+    for (int a = 0; a < natm; a++) {
+        if (atom_frag[a] == frag_id) {
+            mc->new_to_old[si] = a;
+            mc->sub_z[si] = parent_job->z[a];
+            mc->sub_xyz[3 * si + 0] = parent_mol->xyz_d[3 * a + 0];
+            mc->sub_xyz[3 * si + 1] = parent_mol->xyz_d[3 * a + 1];
+            mc->sub_xyz[3 * si + 2] = parent_mol->xyz_d[3 * a + 2];
+            si++;
+        } else {
+            mc->spec_atoms[sp++] = a;
+        }
+    }
+    mc->job = *parent_job;
+    mc->job.natm = n_sub;
+    mc->job.z = mc->sub_z;
+    mc->job.xyz = mc->sub_xyz;
+    mc->job.charge = 0;
+    mc->job.smult = 1;
+    mc->job.unres = 0;
+    mc->job.rohf = 0;
+    mc->job.nchg = 0;
+    mc->job.chg_xyz = NULL;
+    mc->job.chg_q = NULL;
+    mc->job.guess = NULL;
+    mc->job.ck = NULL;
+    mc->job.ck_path = NULL;
+    if (gdft_mol_init(&mc->mol, &mc->job) != 0) {
+        fmo_mono_cache_free(mc);
+        return -1;
+    }
+    mc->need_grid = (mc->job.func != NULL && mc->job.func->is_dft);
+    if (mc->need_grid)
+        gdft_grid_init_job(&mc->grid, &mc->mol, &mc->job, 0, mc->job.nthreads > 0 ? mc->job.nthreads : 1);
+    mc->init_ok = 1;
+    return 0;
+}
+
+static int fmo_run_monomer_cached(fmo_mono_cache_t *mc, const gdft_mol *parent_mol, const double *emb_q,
+    int corr_method, double *e_scf_out, double *e_corr_out, double *mulliken_q_out) {
+    const gdft_mark mark = gdft_arena_mark();
+    gdft_job sub_job = mc->job;
+    double *chg_xyz = NULL, *chg_q = NULL;
+    if (mc->n_spec_atm > 0 && emb_q) {
+        chg_xyz = gdft_take((size_t)(3 * mc->n_spec_atm) * sizeof(double));
+        chg_q = gdft_take((size_t)mc->n_spec_atm * sizeof(double));
+        if (!chg_xyz || !chg_q) {
+            gdft_arena_free(mark);
+            return -1;
+        }
+        for (int s = 0; s < mc->n_spec_atm; s++) {
+            const int a = mc->spec_atoms[s];
+            chg_xyz[3 * s + 0] = parent_mol->xyz_d[3 * a + 0];
+            chg_xyz[3 * s + 1] = parent_mol->xyz_d[3 * a + 1];
+            chg_xyz[3 * s + 2] = parent_mol->xyz_d[3 * a + 2];
+            chg_q[s] = emb_q[a];
+        }
+        sub_job.nchg = mc->n_spec_atm;
+        sub_job.chg_xyz = chg_xyz;
+        sub_job.chg_q = chg_q;
+    }
+    gdft_wfn sub_wfn;
+    memset(&sub_wfn, 0, sizeof(sub_wfn));
+    gdft_res sub_res;
+    memset(&sub_res, 0, sizeof(sub_res));
+    double tmark = 0.0;
+    int rc = gdft_scf_run(&sub_wfn, &sub_job, &mc->mol, mc->need_grid ? &mc->grid : NULL, &mc->warm, 0, &sub_res, &tmark);
+    if (rc != 0 || sub_res.scf_unconv) {
+        gdft_wfn_free(&sub_wfn, &sub_job);
+        gdft_arena_free(mark);
+        return -1;
+    }
+    *e_scf_out = sub_res.energy;
+    double e_corr = 0.0;
+    if (corr_method == 1) {
+        rc = gdft_mp2_run(&sub_wfn, &sub_job, &mc->mol, &e_corr);
+        if (rc != 0) {
+            gdft_wfn_free(&sub_wfn, &sub_job);
+            gdft_arena_free(mark);
+            return -1;
+        }
+    }
+    *e_corr_out = e_corr;
+    if (mulliken_q_out) {
+        const int64_t ns = mc->mol.nao, nmo_s = sub_wfn.nmo, os = mc->mol.nelec / 2;
+        double *ovlp = gdft_take_zeros((size_t)(ns * ns) * sizeof(double));
+        double *c_occ = gdft_take((size_t)(ns * os) * sizeof(double));
+        double *P = gdft_take_zeros((size_t)(ns * ns) * sizeof(double));
+        if (!ovlp || !c_occ || !P) {
+            gdft_wfn_free(&sub_wfn, &sub_job);
+            gdft_arena_free(mark);
+            return -1;
+        }
+        for (int64_t mu = 0; mu < ns; mu++)
+            for (int64_t i = 0; i < os; i++)
+                c_occ[mu * os + i] = sub_wfn.C[mu * nmo_s + i];
+        sub_job.bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, ns, ns, os, 2.0, c_occ, os, c_occ, os, 0.0, P, ns);
+        if (gdft_1e_mat(&sub_job, &mc->mol, sub_job.ci->ovlp, ovlp) == 0) {
+            for (int i = 0; i < mc->n_sub_atm; i++)
+                mulliken_q_out[mc->new_to_old[i]] = mc->mol.zval[i];
+            for (int64_t s = 0; s < mc->mol.nbas; s++) {
+                const int a_old = mc->new_to_old[mc->mol.sh_atm[s]];
+                for (int64_t mu = mc->mol.ao_offs[s]; mu < mc->mol.ao_offs[s + 1]; mu++) {
+                    double ps = 0.0;
+                    for (int64_t nu = 0; nu < ns; nu++)
+                        ps += P[mu * ns + nu] * ovlp[nu * ns + mu];
+                    mulliken_q_out[a_old] -= ps;
+                }
+            }
+        }
+    }
+    gdft_wfn_free(&sub_wfn, &sub_job);
+    gdft_arena_free(mark);
+    return 0;
+}
+
 static double fmo_min_frag_dist(const gdft_mol *m, const int *atom_frag, int f1, int f2) {
     double dmin = 1e30;
     for (int a = 0; a < m->natm; a++) {
@@ -196,6 +366,179 @@ static double fmo_pair_es(const gdft_mol *m, const int *atom_frag, const double 
     return e;
 }
 
+static int fmo_run_monomers(const gdft_job *thr_job, const gdft_mol *m, const gdft_fmo_opts *opts,
+    int nf, int nth, double *emb_q, double *e1_scf, double *e1_cor) {
+    (void)nth;
+    const gdft_mark mark = gdft_arena_mark();
+    fmo_mono_cache_t *monos = calloc((size_t)nf, sizeof(*monos));
+    if (!monos) {
+        gdft_arena_free(mark);
+        return -1;
+    }
+    int err = 0;
+    for (int I = 0; I < nf; I++) {
+        if (fmo_mono_cache_init(&monos[I], thr_job, m, opts->atom_frag, I) != 0) {
+            err = 1;
+            break;
+        }
+    }
+    for (int pass = 0; pass < 3 && !err; pass++) {
+        double *q_next = gdft_take_zeros((size_t)m->natm * sizeof(double));
+        if (!q_next) {
+            err = 1;
+            break;
+        }
+        int err_flag = 0;
+#ifdef _OPENMP
+#pragma omp parallel for schedule(dynamic, 1) num_threads(nth) reduction(| : err_flag)
+#endif
+        for (int I = 0; I < nf; I++) {
+            if (err_flag)
+                continue;
+            const double *q_use = (pass == 0) ? NULL : emb_q;
+            const int do_corr = (pass == 2) ? opts->corr_method : 0;
+            if (fmo_run_monomer_cached(&monos[I], m, q_use, do_corr, &e1_scf[I], &e1_cor[I], q_next) != 0)
+                err_flag = 1;
+        }
+        if (err_flag) {
+            err = 1;
+            break;
+        }
+        if (pass < 2)
+            memcpy(emb_q, q_next, (size_t)m->natm * sizeof(double));
+    }
+    for (int I = 0; I < nf; I++)
+        fmo_mono_cache_free(&monos[I]);
+    free(monos);
+    gdft_arena_free(mark);
+    return err ? -1 : 0;
+}
+
+static int fmo_run_trimers(const gdft_job *thr_job, const gdft_mol *m, const gdft_fmo_opts *opts,
+    int nf, int nth, double rc3, int npairs, const int *pair_i, const int *pair_j,
+    const uint8_t *dim_active_p, const double *emb_q, const double *e1_scf, const double *e1_cor,
+    const double *d2_scf, const double *d2_cor, double *e_scf_tot, double *e_cor_tot) {
+    (void)nth;
+    const gdft_mark mark = gdft_arena_mark();
+    int *adj_off = gdft_take_zeros((size_t)(nf + 1) * sizeof(int));
+    if (!adj_off) {
+        gdft_arena_free(mark);
+        return -1;
+    }
+    for (int p = 0; p < npairs; p++)
+        if (rc3 <= 0.0 || dim_active_p[p])
+            adj_off[pair_i[p] + 1]++;
+    for (int I = 0; I < nf; I++)
+        adj_off[I + 1] += adj_off[I];
+    const int nadj = adj_off[nf] > 0 ? adj_off[nf] : 1;
+    int *adj_nb = gdft_take((size_t)nadj * sizeof(int));
+    int *adj_pid = gdft_take((size_t)nadj * sizeof(int));
+    int *cur_off = gdft_take((size_t)nf * sizeof(int));
+    if (!adj_nb || !adj_pid || !cur_off) {
+        gdft_arena_free(mark);
+        return -1;
+    }
+    memcpy(cur_off, adj_off, (size_t)nf * sizeof(int));
+    for (int p = 0; p < npairs; p++)
+        if (rc3 <= 0.0 || dim_active_p[p]) {
+            const int pos = cur_off[pair_i[p]]++;
+            adj_nb[pos] = pair_j[p];
+            adj_pid[pos] = p;
+        }
+    int *tri_i = NULL, *tri_j = NULL, *tri_k = NULL;
+    int ntris = 0;
+    for (int pass_t = 0; pass_t < 2; pass_t++) {
+        int cnt = 0;
+        for (int I = 0; I < nf; I++) {
+            for (int a = adj_off[I]; a < adj_off[I + 1]; a++) {
+                const int J = adj_nb[a];
+                for (int b = a + 1; b < adj_off[I + 1]; b++) {
+                    const int K = adj_nb[b];
+                    if (rc3 > 0.0) {
+                        const double d1 = fmo_min_frag_dist(m, opts->atom_frag, I, J);
+                        const double d2 = fmo_min_frag_dist(m, opts->atom_frag, I, K);
+                        const double d3 = fmo_min_frag_dist(m, opts->atom_frag, J, K);
+                        if (d1 > rc3 && d2 > rc3 && d3 > rc3)
+                            continue;
+                    }
+                    if (pass_t == 1) {
+                        tri_i[cnt] = I;
+                        tri_j[cnt] = J;
+                        tri_k[cnt] = K;
+                    }
+                    cnt++;
+                }
+            }
+        }
+        if (pass_t == 0) {
+            ntris = cnt;
+            const int cap = ntris > 0 ? ntris : 1;
+            tri_i = gdft_take((size_t)cap * sizeof(int));
+            tri_j = gdft_take((size_t)cap * sizeof(int));
+            tri_k = gdft_take((size_t)cap * sizeof(int));
+            if (!tri_i || !tri_j || !tri_k) {
+                gdft_arena_free(mark);
+                return -1;
+            }
+        }
+    }
+    const int cap = ntris > 0 ? ntris : 1;
+    double *d3_scf_arr = gdft_take_zeros((size_t)cap * sizeof(double));
+    double *d3_cor_arr = gdft_take_zeros((size_t)cap * sizeof(double));
+    if (!d3_scf_arr || !d3_cor_arr) {
+        gdft_arena_free(mark);
+        return -1;
+    }
+    int err_tri = 0;
+#ifdef _OPENMP
+#pragma omp parallel for schedule(dynamic, 1) num_threads(nth) reduction(| : err_tri)
+#endif
+    for (int t = 0; t < ntris; t++) {
+        if (err_tri)
+            continue;
+        const int I = tri_i[t], J = tri_j[t], K = tri_k[t];
+        const gdft_mark tmark = gdft_arena_mark();
+        int *in_loc = gdft_take_zeros((size_t)nf * sizeof(int));
+        if (!in_loc) {
+            err_tri = 1;
+            gdft_arena_free(tmark);
+            continue;
+        }
+        in_loc[I] = 1;
+        in_loc[J] = 1;
+        in_loc[K] = 1;
+        double es3 = 0.0, ec3 = 0.0;
+        if (fmo_run_subsystem(thr_job, m, opts->atom_frag, in_loc, 3, emb_q, opts->corr_method, &es3, &ec3, NULL) != 0) {
+            err_tri = 1;
+            gdft_arena_free(tmark);
+            continue;
+        }
+        double ds_ij = 0.0, dc_ij = 0.0, ds_ik = 0.0, dc_ik = 0.0, ds_jk = 0.0, dc_jk = 0.0;
+        int found_ij = 0, found_ik = 0, found_jk = 0;
+        for (int e = adj_off[I]; e < adj_off[I + 1]; e++) {
+            if (adj_nb[e] == J) { ds_ij = d2_scf[adj_pid[e]]; dc_ij = d2_cor[adj_pid[e]]; found_ij = 1; }
+            else if (adj_nb[e] == K) { ds_ik = d2_scf[adj_pid[e]]; dc_ik = d2_cor[adj_pid[e]]; found_ik = 1; }
+        }
+        for (int e = adj_off[J]; e < adj_off[J + 1]; e++) {
+            if (adj_nb[e] == K) { ds_jk = d2_scf[adj_pid[e]]; dc_jk = d2_cor[adj_pid[e]]; found_jk = 1; break; }
+        }
+        if (!found_ij) ds_ij = -fmo_pair_es(m, opts->atom_frag, emb_q, I, J);
+        if (!found_ik) ds_ik = -fmo_pair_es(m, opts->atom_frag, emb_q, I, K);
+        if (!found_jk) ds_jk = -fmo_pair_es(m, opts->atom_frag, emb_q, J, K);
+        d3_scf_arr[t] = es3 - e1_scf[I] - e1_scf[J] - e1_scf[K] - ds_ij - ds_ik - ds_jk;
+        d3_cor_arr[t] = ec3 - e1_cor[I] - e1_cor[J] - e1_cor[K] - dc_ij - dc_ik - dc_jk;
+        gdft_arena_free(tmark);
+    }
+    if (!err_tri) {
+        for (int t = 0; t < ntris; t++) {
+            *e_scf_tot += d3_scf_arr[t];
+            *e_cor_tot += d3_cor_arr[t];
+        }
+    }
+    gdft_arena_free(mark);
+    return err_tri ? -1 : 0;
+}
+
 int gdft_fmo_run(const gdft_job *job, const gdft_mol *m, const gdft_fmo_opts *opts,
     double *e_tot_out, double *e_corr_out) {
     if (!job || !m || !opts || !e_tot_out || opts->n_frag <= 0 || !opts->atom_frag)
@@ -212,31 +555,9 @@ int gdft_fmo_run(const gdft_job *job, const gdft_mol *m, const gdft_fmo_opts *op
     if (nth > 1 && nf > 1)
         thr_job.nthreads = 1;
 
-    /* Gas-phase monomer SCF + 2 self-consistent EE-monomer passes for converged embedding charges */
-    for (int pass = 0; pass < 3; pass++) {
-        double *q_next = gdft_take_zeros((size_t)m->natm * sizeof(double));
-        int err_flag = 0;
-#ifdef _OPENMP
-#pragma omp parallel for schedule(dynamic, 1) num_threads(nth) reduction(| : err_flag) if (nf > 1 && nth > 1)
-#endif
-        for (int I = 0; I < nf; I++) {
-            if (err_flag) continue;
-            const gdft_mark tmark = gdft_arena_mark();
-            int *in_loc = gdft_take_zeros((size_t)nf * sizeof(int));
-            in_loc[I] = 1;
-            const double *q_use = (pass == 0) ? NULL : emb_q;
-            const int do_corr = (pass == 2) ? opts->corr_method : 0;
-            if (fmo_run_subsystem(&thr_job, m, opts->atom_frag, in_loc, 1, q_use, do_corr,
-                    &e1_scf[I], &e1_cor[I], q_next) != 0)
-                err_flag = 1;
-            gdft_arena_free(tmark);
-        }
-        if (err_flag) {
-            gdft_arena_free(mark);
-            return -1;
-        }
-        if (pass < 2)
-            memcpy(emb_q, q_next, (size_t)m->natm * sizeof(double));
+    if (fmo_run_monomers(&thr_job, m, opts, nf, nth, emb_q, e1_scf, e1_cor) != 0) {
+        gdft_arena_free(mark);
+        return -1;
     }
 
     /* Electrostatically embedded dimers (I < J) in parallel. */
@@ -395,100 +716,11 @@ int gdft_fmo_run(const gdft_job *job, const gdft_mol *m, const gdft_fmo_opts *op
         e_cor_tot += d2_cor[p];
     }
 
-    /* Electrostatically embedded trimers (I < J < K) via O(N_frag) CSR pair adjacency (zero nf*nf). */
     if (order >= 3 && nf >= 3) {
-        int *adj_off = gdft_take_zeros((size_t)(nf + 1) * sizeof(int));
-        for (int p = 0; p < npairs; p++)
-            if (rc3 <= 0.0 || dim_active_p[p])
-                adj_off[pair_i[p] + 1]++;
-        for (int I = 0; I < nf; I++)
-            adj_off[I + 1] += adj_off[I];
-        int *adj_nb = gdft_take((size_t)(adj_off[nf] > 0 ? adj_off[nf] : 1) * sizeof(int));
-        int *adj_pid = gdft_take((size_t)(adj_off[nf] > 0 ? adj_off[nf] : 1) * sizeof(int));
-        int *cur_off = gdft_take((size_t)nf * sizeof(int));
-        memcpy(cur_off, adj_off, (size_t)nf * sizeof(int));
-        for (int p = 0; p < npairs; p++)
-            if (rc3 <= 0.0 || dim_active_p[p]) {
-                const int pos = cur_off[pair_i[p]]++;
-                adj_nb[pos] = pair_j[p];
-                adj_pid[pos] = p;
-            }
-
-        int *tri_i = NULL, *tri_j = NULL, *tri_k = NULL;
-        int ntris = 0;
-        for (int pass_t = 0; pass_t < 2; pass_t++) {
-            int cnt = 0;
-            for (int I = 0; I < nf; I++) {
-                for (int a = adj_off[I]; a < adj_off[I + 1]; a++) {
-                    const int J = adj_nb[a];
-                    for (int b = a + 1; b < adj_off[I + 1]; b++) {
-                        const int K = adj_nb[b];
-                        if (rc3 > 0.0) {
-                            const double d1 = fmo_min_frag_dist(m, opts->atom_frag, I, J);
-                            const double d2 = fmo_min_frag_dist(m, opts->atom_frag, I, K);
-                            const double d3 = fmo_min_frag_dist(m, opts->atom_frag, J, K);
-                            if (d1 > rc3 && d2 > rc3 && d3 > rc3)
-                                continue;
-                        }
-                        if (pass_t == 1) {
-                            tri_i[cnt] = I;
-                            tri_j[cnt] = J;
-                            tri_k[cnt] = K;
-                        }
-                        cnt++;
-                    }
-                }
-            }
-            if (pass_t == 0) {
-                ntris = cnt;
-                tri_i = gdft_take((size_t)(ntris > 0 ? ntris : 1) * sizeof(int));
-                tri_j = gdft_take((size_t)(ntris > 0 ? ntris : 1) * sizeof(int));
-                tri_k = gdft_take((size_t)(ntris > 0 ? ntris : 1) * sizeof(int));
-            }
-        }
-        double *d3_scf_arr = gdft_take_zeros((size_t)(ntris > 0 ? ntris : 1) * sizeof(double));
-        double *d3_cor_arr = gdft_take_zeros((size_t)(ntris > 0 ? ntris : 1) * sizeof(double));
-        int err_tri = 0;
-#ifdef _OPENMP
-#pragma omp parallel for schedule(dynamic, 1) num_threads(nth) reduction(| : err_tri) if (ntris > 1 && nth > 1)
-#endif
-        for (int t = 0; t < ntris; t++) {
-            if (err_tri) continue;
-            const int I = tri_i[t], J = tri_j[t], K = tri_k[t];
-            const gdft_mark tmark = gdft_arena_mark();
-            int *in_loc = gdft_take_zeros((size_t)nf * sizeof(int));
-            in_loc[I] = 1;
-            in_loc[J] = 1;
-            in_loc[K] = 1;
-            double es3 = 0.0, ec3 = 0.0;
-            if (fmo_run_subsystem(&thr_job, m, opts->atom_frag, in_loc, 3, emb_q, opts->corr_method, &es3, &ec3, NULL) != 0) {
-                err_tri = 1;
-                gdft_arena_free(tmark);
-                continue;
-            }
-            double ds_ij = 0.0, dc_ij = 0.0, ds_ik = 0.0, dc_ik = 0.0, ds_jk = 0.0, dc_jk = 0.0;
-            int found_ij = 0, found_ik = 0, found_jk = 0;
-            for (int e = adj_off[I]; e < adj_off[I + 1]; e++) {
-                if (adj_nb[e] == J) { ds_ij = d2_scf[adj_pid[e]]; dc_ij = d2_cor[adj_pid[e]]; found_ij = 1; }
-                else if (adj_nb[e] == K) { ds_ik = d2_scf[adj_pid[e]]; dc_ik = d2_cor[adj_pid[e]]; found_ik = 1; }
-            }
-            for (int e = adj_off[J]; e < adj_off[J + 1]; e++) {
-                if (adj_nb[e] == K) { ds_jk = d2_scf[adj_pid[e]]; dc_jk = d2_cor[adj_pid[e]]; found_jk = 1; break; }
-            }
-            if (!found_ij) ds_ij = -fmo_pair_es(m, opts->atom_frag, emb_q, I, J);
-            if (!found_ik) ds_ik = -fmo_pair_es(m, opts->atom_frag, emb_q, I, K);
-            if (!found_jk) ds_jk = -fmo_pair_es(m, opts->atom_frag, emb_q, J, K);
-            d3_scf_arr[t] = es3 - e1_scf[I] - e1_scf[J] - e1_scf[K] - ds_ij - ds_ik - ds_jk;
-            d3_cor_arr[t] = ec3 - e1_cor[I] - e1_cor[J] - e1_cor[K] - dc_ij - dc_ik - dc_jk;
-            gdft_arena_free(tmark);
-        }
-        if (err_tri) {
+        if (fmo_run_trimers(&thr_job, m, opts, nf, nth, rc3, npairs, pair_i, pair_j,
+                dim_active_p, emb_q, e1_scf, e1_cor, d2_scf, d2_cor, &e_scf_tot, &e_cor_tot) != 0) {
             gdft_arena_free(mark);
             return -1;
-        }
-        for (int t = 0; t < ntris; t++) {
-            e_scf_tot += d3_scf_arr[t];
-            e_cor_tot += d3_cor_arr[t];
         }
     }
 

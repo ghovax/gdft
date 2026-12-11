@@ -177,11 +177,21 @@ class CCSD:
 
     def as_scanner(self) -> Any:
         """Return a callable geometry scanner mapping a ``Mole`` or coordinates to total energy in Hartree."""
+        prev_mf: list[_SCFBase | None] = [self._scf if self._scf._c_res is not None else None]
+        prev_key: list[tuple[Any, ...] | None] = [
+            (tuple(self._scf.mol._symbols), self._scf.mol.basis, self._scf.mol.charge, self._scf.mol.spin)
+            if prev_mf[0] is not None
+            else None
+        ]
 
         def _scanner(mol_or_geom: Mole | Any) -> float:
             m = mol_or_geom if isinstance(mol_or_geom, Mole) else self.mol.set_geom_(mol_or_geom, inplace=False)
             mf_clone = self._scf._clone_cfg()
             mf_clone.mol = m
+            key = (tuple(m._symbols), m.basis, m.charge, m.spin)
+            guess_mf = prev_mf[0] if prev_key[0] == key else None
+            if guess_mf is not None:
+                mf_clone.kernel(guess=guess_mf)
             cc_obj = type(self)(
                 mf_clone,
                 frozen=self.frozen,
@@ -191,6 +201,9 @@ class CCSD:
                 pno_preset=self.pno_preset,
             )
             cc_obj.kernel()
+            if mf_clone._c_res is not None:
+                prev_mf[0] = mf_clone
+                prev_key[0] = key
             self.e_hf = cc_obj.e_hf
             self.e_corr = cc_obj.e_corr
             self.e_tot = cc_obj.e_tot

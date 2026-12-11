@@ -17,7 +17,6 @@ import numpy as np
 from .. import _units
 from .. import cc as _cc
 from .. import dft as _dft
-from .. import geomopt as _geomopt
 from .. import lo as _lo
 from .. import mp as _mp
 from .. import scf as _scf
@@ -292,27 +291,45 @@ def _run_vpt2(mf: _scf._SCFBase, hess_2d: np.ndarray) -> tuple[np.ndarray, np.nd
     dq_dimless = 0.05
     wmin_cm = 10.0
 
-    def _eval_grad(coords_bohr: np.ndarray) -> np.ndarray:
-        m_disp = mf.mol.set_geom_(coords_bohr, unit="Bohr", inplace=False)
-        mf_disp = mf._clone_cfg()
-        mf_disp.mol = m_disp
-        mf_disp.kernel()
-        return np.asarray(mf_disp.nuc_grad_method().kernel(), dtype=np.float64).reshape(-1)
+    from .. import _ffi as ffi
+    from ..ad import _c_job_mf
+    from ..scf import _resolve_nthreads
 
-    for i in range(nmode):
-        wi_cm = float(wnum[i])
-        if wi_cm < wmin_cm:
-            continue
-        wi = wi_cm / _units.HARTREE_CM
-        dq = dq_dimless / math.sqrt(wi * _units.AMU_ME)
-        step = (dq * modes[i] / sqrt_m_amu).reshape(-1, 3)
-        gp = _eval_grad(xyz0 + step)
-        gm = _eval_grad(xyz0 - step)
-        gp_q = w_proj @ gp
-        gm_q = w_proj @ gm
-        d2q = dq * math.sqrt(_units.AMU_ME)
-        f3[:, i] = (gp_q + gm_q - 2.0 * g0_q) / (d2q * d2q)
-        f4[i, i] = (gp_q[i] - gm_q[i] - 2.0 * wi * wi * d2q) / (d2q * d2q * d2q / 3.0)
+    lib = require_lib_gdft()
+    nth = max(_resolve_nthreads(getattr(mf, "nthreads", 0)), 1)
+    vpt_job, _vpt_inp, vpt_func, _vpt_buf = _c_job_mf(mf, nthreads=nth)
+    vpt_job.nosymm = 1
+    if mf._c_res is not None and mf._c_res.ckpt.dens:
+        vpt_job.guess = ctypes.pointer(mf._c_res.ckpt)
+
+    def _eval_grad(coords_bohr: np.ndarray) -> np.ndarray:
+        c_xyz = np.ascontiguousarray(coords_bohr, dtype=np.float64).reshape(-1)
+        g_out = np.zeros(c_xyz.size, dtype=np.float64)
+        vpt_job.xyz = c_xyz.ctypes.data_as(ctypes.POINTER(ctypes.c_double))
+        res = ffi.gdft_res()
+        res.grad = g_out.ctypes.data_as(ctypes.POINTER(ctypes.c_double))
+        rc_g = lib.gdft_job_run(ctypes.byref(vpt_job), ctypes.c_int(ffi.GDFT_FORCE), None, ctypes.byref(res))
+        if rc_g != 0 or res.scf_unconv:
+            raise RuntimeError(f"VPT2 displaced gradient failed (rc={rc_g}, scf_unconv={res.scf_unconv})")
+        return g_out
+
+    try:
+        for i in range(nmode):
+            wi_cm = float(wnum[i])
+            if wi_cm < wmin_cm:
+                continue
+            wi = wi_cm / _units.HARTREE_CM
+            dq = dq_dimless / math.sqrt(wi * _units.AMU_ME)
+            step = (dq * modes[i] / sqrt_m_amu).reshape(-1, 3)
+            gp = _eval_grad(xyz0 + step)
+            gm = _eval_grad(xyz0 - step)
+            gp_q = w_proj @ gp
+            gm_q = w_proj @ gm
+            d2q = dq * math.sqrt(_units.AMU_ME)
+            f3[:, i] = (gp_q + gm_q - 2.0 * g0_q) / (d2q * d2q)
+            f4[i, i] = (gp_q[i] - gm_q[i] - 2.0 * wi * wi * d2q) / (d2q * d2q * d2q / 3.0)
+    finally:
+        lib.gdft_func_close(vpt_func)
 
     wnum_c = np.ascontiguousarray(wnum, dtype=np.float64)
     f3_c = np.ascontiguousarray(f3, dtype=np.float64)
@@ -458,19 +475,74 @@ def _run_step(job: G16Job, prev_mol: Mole | None = None) -> tuple[str, float | N
         }
         if job.opt_maxstep > 0.0:
             opt_kwargs["max_step"] = float(job.opt_maxstep)
-        opt_obj = _geomopt.Optimizer(mf, **opt_kwargs)
-        mol = opt_obj.kernel()
-        converged = bool(opt_obj.converged)
-        e_tot = float(opt_obj.e_tot)
-        lines.append(f" SCF Done:  E({method_label}) =  {e_tot:18.12f}     A.U. after {opt_obj.nsteps:4d} cycles")
-        if opt_obj.grad is not None:
-            lines.extend(_fmt_forces(mol, opt_obj.grad))
-        if converged:
-            lines.append(" Optimization completed.")
-        lines.extend(_fmt_orientation(mol))
-        mf = _build_mf(job, mol)
+        from .. import _ffi as ffi
+        from .._bridge import ANG_PER_BOHR, copy_double_ptr
+        from ..errors import check_rc
 
-    e_scf = float(mf.kernel())
+        mf.validate()
+        lib = require_lib_gdft()
+        spec, _k1 = mf.mol._c_spec()
+        scfg, _k2 = mf._c_cfg()
+        ocfg = ffi.gdft_opt_cfg()
+        lib.gdft_opt_cfg_default(ctypes.byref(ocfg))
+        ocfg.ts = 1 if job.opt_ts else 0
+        ocfg.max_steps = int(opt_kwargs["max_steps"])
+        ocfg.max_step = float(opt_kwargs.get("max_step", 0.0))
+        if fmax > 0.0:
+            ocfg.fmax = float(fmax)
+        ocfg.calcfc = int(opt_kwargs["calcfc"])
+        ocfg.root = int(opt_kwargs["root"])
+        ocfg.root_tda = 1 if opt_kwargs["root_tda"] else 0
+        opt_out = ffi.gdft_opt_res()
+        opt_diag = ffi.gdft_diag()
+        opt_rc = lib.gdft_exec_opt(
+            ctypes.byref(spec),
+            ctypes.byref(scfg),
+            None,
+            ctypes.byref(ocfg),
+            ctypes.byref(opt_out),
+            ctypes.byref(opt_diag),
+        )
+        post_scf_ran = False
+        try:
+            check_rc(opt_rc, opt_diag)
+            converged = bool(opt_out.converged)
+            e_tot = float(opt_out.e_tot)
+            nsteps = int(opt_out.nsteps)
+            xyz_bohr = copy_double_ptr(opt_out.xyz_out, (opt_out.natm, 3))
+            opt_grad = copy_double_ptr(opt_out.grad_out, (opt_out.natm, 3))
+            assert xyz_bohr is not None
+            mol = mf.mol.set_geom_(xyz_bohr * ANG_PER_BOHR, unit="Angstrom", inplace=False)
+            lines.append(f" SCF Done:  E({method_label}) =  {e_tot:18.12f}     A.U. after {nsteps:4d} cycles")
+            if opt_grad is not None:
+                lines.extend(_fmt_forces(mol, opt_grad))
+            if converged:
+                lines.append(" Optimization completed.")
+            lines.extend(_fmt_orientation(mol))
+            mf = _build_mf(job, mol)
+            mf.validate()
+            pspec, _pk1 = mf.mol._c_spec()
+            pcfg, _pk2 = mf._c_cfg()
+            c_res = ffi.gdft_mf_res()
+            pdiag = ffi.gdft_diag()
+            g_ptr = ctypes.byref(opt_out.ckpt) if opt_out.ckpt.dens else None
+            prc = lib.gdft_exec_scf(
+                ctypes.byref(pspec),
+                ctypes.byref(pcfg),
+                g_ptr,
+                ctypes.byref(c_res),
+                ctypes.byref(pdiag),
+            )
+            if prc != ffi.GDFT_OK:
+                lib.gdft_mf_res_free(ctypes.byref(c_res))
+                check_rc(prc, pdiag)
+            mf._load_c_res(c_res)
+            mf._c_scf_ran = True
+            post_scf_ran = True
+        finally:
+            lib.gdft_opt_res_free(ctypes.byref(opt_out))
+
+    e_scf = float(mf.e_tot) if (job.opt or job.opt_ts) and post_scf_ran else float(mf.kernel())
     converged = bool(mf.converged) if not (job.opt or job.opt_ts) else (converged and bool(mf.converged))
     e_tot = e_scf
     n_cyc = int(getattr(mf, "iters", 1) or 1)
@@ -513,10 +585,15 @@ def _run_step(job: G16Job, prev_mol: Mole | None = None) -> tuple[str, float | N
         e_tot = float(cc_obj.e_tot)
         lines.append(f" E(Corr) = {e_tot:18.12f}")
     elif base_m in ("ccsd(t)", "ccsdt"):
-        cc_obj = _cc.CCSD(mf, frozen=ncore).run()
-        e_t = float(cc_obj.ccsd_t())
-        e_tot = float(cc_obj.e_tot) + e_t
-        lines.append(f" E(Corr) = {float(cc_obj.e_tot):18.12f}")
+        from .. import _ffi as ffi
+
+        cc_obj = _cc.CCSD(mf, frozen=ncore)
+        e_hf, e_corr_t, e_tot, cc_conv, _ = cc_obj._exec_kind(ffi.GDFT_CC_CCSDT)
+        cc_obj.e_hf = e_hf
+        cc_obj.e_corr = e_corr_t
+        cc_obj.e_tot = e_tot
+        cc_obj.converged = cc_conv
+        lines.append(f" E(Corr) = {e_tot:18.12f}")
         lines.append(f" CCSD(T)= {e_tot:18.12f}")
     elif base_m == "mp3":
         post = _cc.MP3(mf, frozen=ncore).run()

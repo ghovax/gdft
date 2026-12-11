@@ -1276,11 +1276,12 @@ int gdft_mash_run(const gdft_mash_cfg *cfg, gdft_na_pes_fn pes_fn, void *pes_ctx
 
 typedef struct {
     const gdft_job *job;
+    gdft_warm warm;
 } mash_job_ctx;
 
 static int mash_job_pes(int dof, int nstates, const double *x, double *e, double *grad, double *nacv, void *vctx) {
     const gdft_mark _am = gdft_arena_mark();
-    const mash_job_ctx *c = (const mash_job_ctx *)vctx;
+    mash_job_ctx *c = (mash_job_ctx *)vctx;
     gdft_job dj = *c->job;
     dj.xyz = (double *)x;
     dj.nstates = nstates > 1 ? nstates - 1 : 1;
@@ -1290,27 +1291,70 @@ static int mash_job_pes(int dof, int nstates, const double *x, double *e, double
     dj.on_scf = NULL;
     dj.on_td = NULL;
     memset(nacv, 0, (size_t)(nstates * nstates * dof) * sizeof(double));
+    gdft_mol m;
+    memset(&m, 0, sizeof(m));
+    if (gdft_mol_init(&m, &dj) != 0)
+        { gdft_arena_free(_am); return -1; }
+    const int is_dft = (dj.func != NULL && dj.func->is_dft);
+    gdft_grid grid = { 0 };
+    if (is_dft)
+        gdft_grid_init_job(&grid, &m, &dj, 1, dj.nthreads > 0 ? dj.nthreads : 1);
+    gdft_wfn w;
+    memset(&w, 0, sizeof(w));
     gdft_res r0 = { 0 };
     r0.grad = grad;
-    if (gdft_job_run(&dj, GDFT_FORCE, NULL, &r0) != 0)
-        { gdft_arena_free(_am); return -1; }
+    double mark = 0.0;
+    int rc = gdft_scf_run(&w, &dj, &m, is_dft ? &grid : NULL, &c->warm, 0, &r0, &mark);
+    if (rc == 0 && !r0.scf_unconv)
+        rc = gdft_grad_run(&w, &dj, &m, is_dft ? &grid : NULL, &r0, &mark);
+    if (rc == 0 && !r0.scf_unconv && dj.smd)
+        rc = gdft_smd_cds(&dj, &m, NULL, grad);
+    if (rc == 0 && !r0.scf_unconv && dj.disp)
+        rc = gdft_disp_d3(&dj, &m, NULL, grad);
+    if (rc != 0 || r0.scf_unconv) {
+        gdft_wfn_free(&w, &dj);
+        if (is_dft)
+            gdft_grid_free(&grid);
+        gdft_mol_free(&m);
+        gdft_arena_free(_am);
+        return -1;
+    }
     e[0] = r0.energy;
     for (int s = 1; s < nstates; s++) {
         gdft_job ds = dj;
         ds.root = s;
         gdft_res rs = { 0 };
+        rs.energy = r0.energy;
         rs.grad = grad + (size_t)s * (size_t)dof;
+        memcpy(rs.grad, grad, (size_t)dof * sizeof(double));
         rs.state_cap = dj.nstates;
         const gdft_mark _sm = gdft_arena_mark();
         rs.states = gdft_take_zeros((size_t)ds.nstates * sizeof(*rs.states));
-        if (!rs.states)
-            { gdft_arena_free(_sm); gdft_arena_free(_am); return -1; }
-        const int rc = gdft_job_run(&ds, GDFT_FORCE, NULL, &rs);
-        e[s] = (rc == 0) ? rs.energy_root : e[0];
+        if (!rs.states) {
+            gdft_arena_free(_sm);
+            gdft_wfn_free(&w, &dj);
+            if (is_dft)
+                gdft_grid_free(&grid);
+            gdft_mol_free(&m);
+            gdft_arena_free(_am);
+            return -1;
+        }
+        const int trc = gdft_td_run(&w, &ds, &m, is_dft ? &grid : NULL, !ds.root_tda, &rs);
+        e[s] = (trc == 0) ? rs.energy_root : e[0];
         gdft_arena_free(_sm);
-        if (rc != 0)
-            { gdft_arena_free(_am); return -1; }
+        if (trc != 0) {
+            gdft_wfn_free(&w, &dj);
+            if (is_dft)
+                gdft_grid_free(&grid);
+            gdft_mol_free(&m);
+            gdft_arena_free(_am);
+            return -1;
+        }
     }
+    gdft_wfn_free(&w, &dj);
+    if (is_dft)
+        gdft_grid_free(&grid);
+    gdft_mol_free(&m);
     for (int i = 0; i < nstates; i++) {
         for (int j = i + 1; j < nstates; j++) {
             double de_ij = 0.0;
@@ -1343,8 +1387,9 @@ int gdft_mash_job_run(const gdft_job *job, int nstates, int init_state, int nste
     gdft_mash_cfg cfg = { .dof = dof, .nstates = nstates, .init_state = init_state, .nsteps = nsteps,
         .elec_substeps = 20, .n_traj = 1, .nthreads = 1, .seed = 42, .dt = dt,
         .mass = mass, .x0 = job->xyz, .v0 = v0 };
-    mash_job_ctx ctx = { .job = job };
+    mash_job_ctx ctx = { .job = job, .warm = { NULL, 0 } };
     const int rc = gdft_mash_run(&cfg, mash_job_pes, &ctx, out);
+    free(ctx.warm.dens);
     { gdft_arena_free(_am); return rc; }
 }
 

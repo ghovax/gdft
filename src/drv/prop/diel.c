@@ -165,6 +165,7 @@ int gdft_ddh_run(const gdft_job *job, const gdft_ddh_opt *opt, gdft_ddh_res *dre
     gdft_spec *orig_spec = res->spec;
     gdft_spec *spec_ptr = orig_spec ? orig_spec : &local_spec;
     gdft_ddh_param dp;
+    gdft_warm warm = { NULL, 0 };
     int converged = 0;
     int ret = 0;
     int it = 0;
@@ -216,7 +217,7 @@ int gdft_ddh_run(const gdft_job *job, const gdft_ddh_opt *opt, gdft_ddh_res *dre
 
         memset(spec_ptr, 0, sizeof(*spec_ptr));
         res->spec = spec_ptr;
-        const int st = gdft_job_run(&j_iter, GDFT_SP, NULL, res);
+        const int st = gdft_job_run(&j_iter, GDFT_SP, &warm, res);
         if (st != 0 || res->scf_unconv) {
             ret = st != 0 ? st : -1;
             goto done;
@@ -250,6 +251,7 @@ int gdft_ddh_run(const gdft_job *job, const gdft_ddh_opt *opt, gdft_ddh_res *dre
     }
 
 done:
+    free(warm.dens);
     res->spec = orig_spec;
     dres->converged = converged;
     return ret;
