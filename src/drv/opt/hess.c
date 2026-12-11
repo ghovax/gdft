@@ -1,7 +1,9 @@
 #include "priv.h"
 
-static const double RANK_CUT = 1e-5; /* relative eigenvalue cut of the pseudo-inverses */
-static const double POWELL_C = 0.2; /* Powell BFGS curvature damping factor */
+static const double _OPT_RANK_CUT = 1e-5; /* relative eigenvalue cut of the pseudo-inverses */
+static const double _OPT_POWELL_C = 0.2; /* Powell BFGS curvature damping factor */
+static const double _OPT_SECULAR_TOL = 1e-12;
+enum { _OPT_SECULAR_MAXIT = 64 };
 
 static int pinv_sym(const gdft_blas *bl, int n, double *a, double *w, double *out) {
     if (gdft_eigh(bl, n, a, w))
@@ -12,7 +14,7 @@ static int pinv_sym(const gdft_blas *bl, int n, double *a, double *w, double *ou
     memset(out, 0, (size_t)n * (size_t)n * sizeof(double));
     int rank = 0;
     for (int k = 0; k < n; k++) {
-        if (!(fabs(w[k]) > RANK_CUT * peak))
+        if (!(fabs(w[k]) > _OPT_RANK_CUT * peak))
             continue;
         rank++;
         const double *restrict v = a + (size_t)k * (size_t)n;
@@ -170,8 +172,8 @@ static void bfgs(mdl_t *m, double w_upd, int scale_h0) {
                 shs += s[i] * hs[i];
         }
         /* Powell damping preserves positive definiteness under anharmonicity or SCF gradient noise */
-        if (ys < POWELL_C * shs) {
-            const double th = (1.0 - POWELL_C) * shs / (shs - ys);
+        if (ys < _OPT_POWELL_C * shs) {
+            const double th = (1.0 - _OPT_POWELL_C) * shs / (shs - ys);
             ys = 0.0;
             for (int i = 0; i < nq; i++) {
                 y[i] = th * y[i] + (1.0 - th) * hs[i];
@@ -654,17 +656,12 @@ static int mdl_tric_lbfgs_step(mdl_t *m, const double *x, const double *gx, int 
         double yy = 0.0;
         for (int i = 0; i < nq; i++)
             yy += yk[i] * yk[i];
-        if (yy > 1e-12 && m->lbfgs_rho[last] > 0.0) {
+        if (yy > 1e-12 && m->lbfgs_rho[last] > 0.0)
             gamma = (1.0 / m->lbfgs_rho[last]) / yy;
-            if (gamma < 0.05)
-                gamma = 0.05;
-            if (gamma > 20.0)
-                gamma = 20.0;
-        }
     }
     for (int i = 0; i < nq; i++) {
-        const double hd0 = m->h_diag ? m->h_diag[i] : (m->hess ? m->hess[i * nq + i] : 0.25);
-        const double hdiag = hd0 > 0.05 ? hd0 : 0.25;
+        const double hd0 = m->h_diag ? m->h_diag[i] : (m->hess ? m->hess[i * nq + i] : 1.0);
+        const double hdiag = hd0 > 1e-6 ? hd0 : 1.0;
         dq[i] = (n_hist > 0 ? gamma : 1.0) * dq[i] / hdiag;
     }
     for (int k = n_hist - 1; k >= 0; k--) {
@@ -685,8 +682,8 @@ static int mdl_tric_lbfgs_step(mdl_t *m, const double *x, const double *gx, int 
     }
     if (gdot >= 0.0) {
         for (int i = 0; i < nq; i++) {
-            const double hd0 = m->h_diag ? m->h_diag[i] : (m->hess ? m->hess[i * nq + i] : 0.25);
-            const double hdiag = hd0 > 0.05 ? hd0 : 0.25;
+            const double hd0 = m->h_diag ? m->h_diag[i] : (m->hess ? m->hess[i * nq + i] : 1.0);
+            const double hdiag = hd0 > 1e-6 ? hd0 : 1.0;
             dq[i] = -m->g[i] / hdiag;
         }
     }
@@ -702,8 +699,8 @@ static int mdl_tric_lbfgs_step(mdl_t *m, const double *x, const double *gx, int 
     memcpy(m->dq, dq, (size_t)nq * sizeof(double));
     double de = 0.0;
     for (int i = 0; i < nq; i++) {
-        const double hd0 = m->h_diag ? m->h_diag[i] : (m->hess ? m->hess[i * nq + i] : 0.25);
-        const double hdiag = hd0 > 0.05 ? hd0 : 0.25;
+        const double hd0 = m->h_diag ? m->h_diag[i] : (m->hess ? m->hess[i * nq + i] : 1.0);
+        const double hdiag = hd0 > 1e-6 ? hd0 : 1.0;
         de += m->g[i] * dq[i] + 0.5 * hdiag * dq[i] * dq[i];
     }
     m->pred = de;
@@ -715,7 +712,105 @@ static int mdl_tric_lbfgs_step(mdl_t *m, const double *x, const double *gx, int 
     return 0;
 }
 
-/* One rational-function step from x with Cartesian gradient gx: writes the new Cartesians and returns the energy
+/* Exact safeguarded Moré-Sorensen secular-equation trust-region solver in the Hessian eigenbasis.
+ * When k_max < 0, minimizes along all modes; when k_max >= 0, maximizes along mode k_max and minimizes along all others.
+ * Returns the shift parameter lambda and sets *clamped to 1 if the step lies on the trust-region boundary. */
+static double tr_secular_solve(int n, const double *eval, const double *gv, int k_max, double trust,
+    double *sk, int *clamped) {
+    double e_min = 1e300, gnorm2 = 0.0;
+    for (int k = 0; k < n; k++) {
+        const double ek = (k == k_max) ? -eval[k] : eval[k];
+        const double gk = (k == k_max) ? -gv[k] : gv[k];
+        if (ek < e_min)
+            e_min = ek;
+        gnorm2 += gk * gk;
+    }
+    const double gnorm = sqrt(gnorm2);
+    if (gnorm == 0.0 && e_min >= 0.0) {
+        memset(sk, 0, (size_t)n * sizeof(double));
+        *clamped = 0;
+        return 0.0;
+    }
+    if (e_min > 1e-12) {
+        double nrm2 = 0.0;
+        for (int k = 0; k < n; k++) {
+            const double ek = (k == k_max) ? -eval[k] : eval[k];
+            const double gk = (k == k_max) ? -gv[k] : gv[k];
+            sk[k] = -gk / ek;
+            nrm2 += sk[k] * sk[k];
+        }
+        if (sqrt(nrm2) <= trust) {
+            *clamped = 0;
+            return 0.0;
+        }
+    }
+    const double sig_min = e_min < 0.0 ? -e_min : 0.0;
+    const double hard_tol = _OPT_SECULAR_TOL * (1.0 + fabs(e_min));
+    int hard_case = (e_min <= 0.0), k_hard = -1;
+    for (int k = 0; k < n; k++) {
+        const double ek = (k == k_max) ? -eval[k] : eval[k];
+        const double gk = (k == k_max) ? -gv[k] : gv[k];
+        if (ek <= e_min + hard_tol) {
+            if (k_hard < 0)
+                k_hard = k;
+            if (fabs(gk) > _OPT_SECULAR_TOL * (1.0 + gnorm))
+                hard_case = 0;
+        }
+    }
+    if (hard_case && k_hard >= 0) {
+        double nrm2 = 0.0;
+        for (int k = 0; k < n; k++) {
+            const double ek = (k == k_max) ? -eval[k] : eval[k];
+            const double gk = (k == k_max) ? -gv[k] : gv[k];
+            if (ek > e_min + hard_tol) {
+                sk[k] = -gk / (ek + sig_min);
+                nrm2 += sk[k] * sk[k];
+            } else {
+                sk[k] = 0.0;
+            }
+        }
+        if (nrm2 <= trust * trust) {
+            sk[k_hard] = sqrt(trust * trust - nrm2);
+            *clamped = 1;
+            return k_max >= 0 ? sig_min : -sig_min;
+        }
+    }
+    double lo = sig_min;
+    double hi = sig_min + (trust > 0.0 ? gnorm / trust : 1.0) + _OPT_SECULAR_TOL;
+    double sig = 0.5 * (lo + hi);
+    for (int it = 0; it < _OPT_SECULAR_MAXIT; it++) {
+        double s2 = 0.0, s3 = 0.0;
+        for (int k = 0; k < n; k++) {
+            const double ek = (k == k_max) ? -eval[k] : eval[k];
+            const double gk = (k == k_max) ? -gv[k] : gv[k];
+            const double den = ek + sig;
+            if (den > 1e-30) {
+                const double t = gk / den;
+                s2 += t * t;
+                s3 += (t * t) / den;
+            }
+        }
+        const double snrm = sqrt(s2);
+        if (fabs(snrm - trust) <= _OPT_SECULAR_TOL * trust || (hi - lo) <= _OPT_SECULAR_TOL * (1.0 + sig))
+            break;
+        if (snrm > trust)
+            lo = sig;
+        else
+            hi = sig;
+        const double sig_new = s3 > 1e-30 ? (sig + (s2 / s3) * ((snrm - trust) / trust)) : 0.5 * (lo + hi);
+        sig = (isfinite(sig_new) && sig_new > lo && sig_new < hi) ? sig_new : 0.5 * (lo + hi);
+    }
+    for (int k = 0; k < n; k++) {
+        const double ek = (k == k_max) ? -eval[k] : eval[k];
+        const double gk = (k == k_max) ? -gv[k] : gv[k];
+        const double den = ek + sig;
+        sk[k] = fabs(den) > 1e-30 ? (-gk / den) : 0.0;
+    }
+    *clamped = 1;
+    return k_max >= 0 ? sig : -sig;
+}
+
+/* One trust-region step from x with Cartesian gradient gx: writes the new Cartesians and returns the energy
  * change the quadratic model predicts. */
 double mdl_step(mdl_t *m, const double *x, const double *gx, double e_cur, int update, double w_upd, int ts, double trust,
     double gdiis_gmax, double *next, int *clamped) {
@@ -727,19 +822,23 @@ double mdl_step(mdl_t *m, const double *x, const double *gx, double e_cur, int u
             return de;
     }
     const gdft_mark amark = gdft_arena_mark();
-    double *b = gdft_take((size_t)nq * (size_t)dof * sizeof(double)), *gi = gdft_take((size_t)(dof * dof) * sizeof(double));
+    double *b = gdft_take((size_t)nq * (size_t)dof * sizeof(double));
+    double *gi = gdft_take((size_t)(dof * dof) * sizeof(double));
     double *bgi = gdft_take((size_t)nq * (size_t)dof * sizeof(double));
-    double *proj = gdft_take((size_t)nq * (size_t)nq * sizeof(double)), *tmp = gdft_take((size_t)nq * (size_t)nq * sizeof(double));
-    double *curv = gdft_take((size_t)nq * (size_t)nq * sizeof(double)), *aug = gdft_take((size_t)na * (size_t)na * sizeof(double));
-    double *vec = gdft_take((size_t)(5 * na) * sizeof(double));
-    if (!b || !gi || !bgi || !proj || !tmp || !curv || !aug || !vec) {
+    double *proj = gdft_take((size_t)nq * (size_t)nq * sizeof(double));
+    double *tmp = gdft_take((size_t)nq * (size_t)nq * sizeof(double));
+    double *curv = gdft_take((size_t)nq * (size_t)nq * sizeof(double));
+    double *evec = gdft_take((size_t)nq * (size_t)nq * sizeof(double));
+    double *vec = gdft_take((size_t)(7 * na) * sizeof(double));
+    if (!b || !gi || !bgi || !proj || !tmp || !curv || !evec || !vec) {
         memcpy(next, x, (size_t)dof * sizeof(double));
         if (clamped)
             *clamped = 0;
         gdft_arena_free(amark);
         return 0.0;
     }
-    double *w = vec, *pg = vec + na, *s = vec + 2 * na, *hs = vec + 3 * na, *s_diis = vec + 4 * na;
+    double *w = vec, *pg = vec + na, *s = vec + 2 * na, *hs = vec + 3 * na;
+    double *s_diis = vec + 4 * na, *gv = vec + 5 * na, *sk = vec + 6 * na;
     bmat_pinv(m, x, m->q, b, gi);
     opt_matmul(nq, dof, dof, b, gi, bgi);
     opt_matmul(nq, dof, 1, bgi, gx, m->g);
@@ -767,115 +866,60 @@ double mdl_step(mdl_t *m, const double *x, const double *gx, double e_cur, int u
     double eig_peak = 0.0;
     for (int i = 0; i < m->neig; i++)
         eig_peak = fabs(m->eig[i]) > eig_peak ? fabs(m->eig[i]) : eig_peak;
-    const double fill_curv = eig_peak > 0.25 ? 2.0 * eig_peak : 0.5;
+    const double fill_curv = eig_peak > 0.0 ? 2.0 * eig_peak : 1.0;
     for (int i = 0; i < nq; i++)
         for (int j = 0; j < nq; j++)
             curv[i * nq + j] += fill_curv * ((i == j ? 1.0 : 0.0) - proj[i * nq + j]);
     opt_matmul(nq, nq, 1, proj, m->g, pg);
     memcpy(m->pg, pg, (size_t)nq * sizeof(double));
-    if (ts && nq > 1) {
-        gdft_symz(nq, curv, 0.5, 1.0, 0, curv, 1);
-        double *eval = gdft_take((size_t)nq * sizeof(double)), *gv = gdft_take((size_t)nq * sizeof(double));
-        double *sk = gdft_take_zeros((size_t)nq * sizeof(double));
-        if (!gdft_eigh(m->bl, nq, curv, eval)) {
-            for (int k = 0; k < nq; k++) {
-                double dot = 0.0;
-                for (int i = 0; i < nq; i++)
-                    dot += curv[k * nq + i] * pg[i];
-                gv[k] = dot;
-            }
-            /* Mode following: follow prior TS mode among negative/soft modes (never abandon a clear sole negative mode). */
-            int k_max = 0;
+    gdft_symz(nq, curv, 0.5, 1.0, 0, evec, 1);
+    int tr_clamped = 0;
+    if (!gdft_eigh(m->bl, nq, evec, w)) {
+        for (int k = 0; k < nq; k++) {
+            double dot = 0.0;
+            for (int i = 0; i < nq; i++)
+                dot += evec[k * nq + i] * pg[i];
+            gv[k] = dot;
+        }
+        int k_max = -1;
+        if (ts && nq > 1) {
+            k_max = 0;
             if (m->has_ts_mode && m->ts_mode) {
                 double best_ov = 0.6;
-                int lim = nq < 4 ? nq : 4;
+                const int lim = nq < 4 ? nq : 4;
                 for (int k = 0; k < lim; k++) {
-                    if (k > 0 && eval[k] > 0.01 && eval[0] < -1e-4)
+                    if (k > 0 && w[k] > 0.01 && w[0] < -1e-4)
                         break;
                     double ov = 0.0;
                     for (int i = 0; i < nq; i++)
-                        ov += curv[k * nq + i] * m->ts_mode[i];
+                        ov += evec[k * nq + i] * m->ts_mode[i];
                     if (fabs(ov) > best_ov)
                         best_ov = fabs(ov), k_max = k;
                 }
             }
             if (m->ts_mode) {
-                memcpy(m->ts_mode, curv + (size_t)k_max * (size_t)nq, (size_t)nq * sizeof(double));
+                memcpy(m->ts_mode, evec + (size_t)k_max * (size_t)nq, (size_t)nq * sizeof(double));
                 m->has_ts_mode = 1;
             }
-            /* Mode k_max: maximize via exact 1D RFO */
-            const double ek = eval[k_max], gk = gv[k_max];
-            const double mu_p = 0.5 * (ek + sqrt(ek * ek + 4.0 * gk * gk));
-            const double dp = mu_p - ek;
-            sk[k_max] = dp > 1e-6 * (1.0 + fabs(ek)) ? (gk / dp) : (ek < 0.0 ? -gk / ek : gk / 0.1);
-            if (fabs(sk[k_max]) > trust)
-                sk[k_max] = copysign(trust, sk[k_max]);
-            m->lambda = mu_p;
-            /* Modes k != k_max: minimize via exact (nq-1) augmented RFO eigensolve */
-            const int nm = nq - 1;
-            double *aug_m = gdft_take_zeros((size_t)(nq * nq) * sizeof(double));
-            int pos = 0;
-            for (int k = 0; k < nq; k++) {
-                if (k == k_max)
-                    continue;
-                aug_m[pos * nq + pos] = eval[k];
-                aug_m[pos * nq + nm] = aug_m[nm * nq + pos] = gv[k];
-                pos++;
-            }
-            if (!gdft_eigh(m->bl, nq, aug_m, w) && fabs(aug_m[nm]) > 1e-4) {
-                pos = 0;
-                for (int k = 0; k < nq; k++) {
-                    if (k == k_max)
-                        continue;
-                    sk[k] = aug_m[pos] / aug_m[nm];
-                    pos++;
-                }
-            } else {
-                for (int k = 0; k < nq; k++) {
-                    if (k == k_max)
-                        continue;
-                    sk[k] = eval[k] > 1e-3 ? -gv[k] / eval[k] : -gv[k];
-                }
-            }
-            for (int i = 0; i < nq; i++) {
-                double sum = 0.0;
-                for (int k = 0; k < nq; k++)
-                    sum += curv[k * nq + i] * sk[k];
-                hs[i] = sum;
-            }
-        } else {
-            for (int i = 0; i < nq; i++)
-                hs[i] = -pg[i];
+        }
+        m->lambda = tr_secular_solve(nq, w, gv, k_max, trust, sk, &tr_clamped);
+        for (int i = 0; i < nq; i++) {
+            double sum = 0.0;
+            for (int k = 0; k < nq; k++)
+                sum += evec[k * nq + i] * sk[k];
+            hs[i] = sum;
         }
     } else {
-        for (int i = 0; i < nq; i++) {
-            for (int j = 0; j < nq; j++)
-                aug[i * na + j] = 0.5 * (curv[i * nq + j] + curv[j * nq + i]);
-            aug[i * na + nq] = aug[nq * na + i] = pg[i];
-        }
-        aug[nq * na + nq] = 0.0;
-        const int info = gdft_eigh(m->bl, na, aug, w);
-        const int rfo = !info && fabs(aug[nq]) > 1e-8;
-        m->lambda = rfo ? w[0] : 0.0;
+        m->lambda = 0.0;
         for (int i = 0; i < nq; i++)
-            hs[i] = rfo ? aug[i] / aug[nq] : -pg[i];
+            hs[i] = -pg[i];
     }
     opt_matmul(nq, nq, 1, proj, hs, s);
-    double len = 0.0, down = 0.0;
-    for (int i = 0; i < nq; i++)
-        len += s[i] * s[i], down += s[i] * pg[i];
-    if (!ts && down > 0.0)
-        for (int i = 0; i < nq; i++)
-            s[i] = -s[i];
     double pg_max = 0.0;
     for (int i = 0; i < nq; i++)
         pg_max = fabs(pg[i]) > pg_max ? fabs(pg[i]) : pg_max;
-    /* Hybrid GEDIIS (Li-Frisch 2006) / GDIIS (Farkas-Schlegel) acceleration for minima.
-     * Single-fragment molecules activate downhill GEDIIS once pg_max < 6 * gdiis_gmax (60 * oc * FMAX)
-     * and GDIIS in the quadratic basin (pg_max < gdiis_gmax); multi-fragment TRIC activates early. */
-    const double gediis_lim = 6.0 * gdiis_gmax;
-    const int allow_diis = (m->tric.nfrag > 1) ? 1 : (pg_max < gediis_lim);
-    if (!ts && allow_diis && m->diis_n >= (m->tric.nfrag > 1 ? 2 : 3)) {
+    const int allow_diis = (m->tric.nfrag > 1) ? 1 : (pg_max < gdiis_gmax);
+    if (!ts && allow_diis && m->diis_n >= 2) {
         int diis_ok = -1;
         if (m->diis_e)
             diis_ok = gediis_step(m, e_cur, pg, curv, hs);
@@ -883,13 +927,12 @@ double mdl_step(mdl_t *m, const double *x, const double *gx, double e_cur, int u
             diis_ok = gdiis_step(m, pg, curv, hs);
         if (diis_ok == 0) {
             opt_matmul(nq, nq, 1, proj, hs, s_diis);
-            double d_down = 0.0, sd2 = 0.0, sr2 = 0.0;
+            double d_down = 0.0, sd2 = 0.0;
             for (int i = 0; i < nq; i++)
-                d_down += s_diis[i] * pg[i], sd2 += s_diis[i] * s_diis[i], sr2 += s[i] * s[i];
-            if (d_down < 0.0 && sd2 <= 2.25 * sr2 + 1e-8) {
-                const double wd = pg_max < gdiis_gmax ? (0.5 + 0.5 * (1.0 - pg_max / gdiis_gmax)) : 0.5;
-                for (int i = 0; i < nq; i++)
-                    s[i] = (1.0 - wd) * s[i] + wd * s_diis[i];
+                d_down += s_diis[i] * pg[i], sd2 += s_diis[i] * s_diis[i];
+            if (d_down < 0.0 && sqrt(sd2) <= trust) {
+                memcpy(s, s_diis, (size_t)nq * sizeof(double));
+                tr_clamped = 0;
             }
         }
     }
@@ -905,15 +948,18 @@ double mdl_step(mdl_t *m, const double *x, const double *gx, double e_cur, int u
         m->diis_e[m->diis_n] = e_cur;
         m->diis_n++;
     }
-    len = 0.0;
+    double len = 0.0;
     for (int i = 0; i < nq; i++)
         len += s[i] * s[i];
     len = sqrt(len);
-    *clamped = len > trust;
-    const double scale = *clamped ? trust / len : 1.0;
+    const int over = len > trust && len > 1e-15;
+    if (clamped)
+        *clamped = tr_clamped || over;
+    const double scale = over ? trust / len : 1.0;
     m->scale = scale;
-    for (int i = 0; i < nq; i++)
-        s[i] *= scale;
+    if (over)
+        for (int i = 0; i < nq; i++)
+            s[i] *= scale;
     memcpy(m->dq, s, (size_t)nq * sizeof(double));
     opt_matmul(nq, nq, 1, curv, s, hs);
     double pred = 0.0;
