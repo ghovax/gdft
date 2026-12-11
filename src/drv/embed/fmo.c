@@ -249,7 +249,7 @@ static int fmo_mono_cache_init(fmo_mono_cache_t *mc, const gdft_job *parent_job,
     return 0;
 }
 
-static int fmo_run_monomer_cached(fmo_mono_cache_t *mc, const gdft_mol *parent_mol, const double *emb_q,
+static int fmo_run_monomer_state(fmo_mono_cache_t *mc, const gdft_mol *parent_mol, const double *emb_q,
     int corr_method, double *e_scf_out, double *e_corr_out, double *mulliken_q_out) {
     const gdft_mark mark = gdft_arena_mark();
     gdft_job sub_job = mc->job;
@@ -397,7 +397,7 @@ static int fmo_run_monomers(const gdft_job *thr_job, const gdft_mol *m, const gd
                 continue;
             const double *q_use = (pass == 0) ? NULL : emb_q;
             const int do_corr = (pass == 2) ? opts->corr_method : 0;
-            if (fmo_run_monomer_cached(&monos[I], m, q_use, do_corr, &e1_scf[I], &e1_cor[I], q_next) != 0)
+            if (fmo_run_monomer_state(&monos[I], m, q_use, do_corr, &e1_scf[I], &e1_cor[I], q_next) != 0)
                 err_flag = 1;
         }
         if (err_flag) {

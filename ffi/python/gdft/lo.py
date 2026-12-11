@@ -268,7 +268,7 @@ class PipekMezey:
         for it in range(1, self.max_cycle + 1):
             diag = np.diagonal(q_cur, axis1=1, axis2=2)  # (natm, norb)
             # Gradient G_ij = 2 * sum_a Q_a[i,j] * (Q_a[j,j] - Q_a[i,i])
-            grad = 2.0 * np.einsum("aij,aj->ij", q_cur, diag, optimize=True)
+            grad = 2.0 * (q_cur.transpose(2, 1, 0) @ diag.T[:, :, None])[..., 0].T
             g_skew = grad - grad.T
             gnorm = float(np.linalg.norm(g_skew))
             if gnorm < self.conv_tol:
@@ -277,13 +277,13 @@ class PipekMezey:
                 break
             step = min(0.5, 1.0 / (gnorm + 1.0))
             u_new = _cayley_step(u, g_skew, step)
-            q_new = np.einsum("ki,akl,lj->aij", u_new, q_atoms, u_new, optimize=True)
+            q_new = u_new.T @ q_atoms @ u_new
             obj_new = float(np.sum(np.diagonal(q_new, axis1=1, axis2=2) ** 2))
             if obj_new >= obj_prev:
                 u, q_cur, obj_prev = u_new, q_new, obj_new
             else:
                 u = _cayley_step(u, g_skew, 0.25 * step)
-                q_cur = np.einsum("ki,akl,lj->aij", u, q_atoms, u, optimize=True)
+                q_cur = u.T @ q_atoms @ u
                 obj_prev = float(np.sum(np.diagonal(q_cur, axis1=1, axis2=2) ** 2))
             self.iters = it
         self.u = u
@@ -340,13 +340,13 @@ class ER:
             )
         norb = c_in.shape[1]
         facs = build_df_factors(self.mol)
-        b_mo = np.einsum("pab,ai,bj->pij", facs, c_in, c_in, optimize=True)
+        b_mo = c_in.T @ facs @ c_in
         u = np.eye(norb, dtype=np.float64)
         b_cur = b_mo.copy()
         self.converged = False
         for it in range(1, self.max_cycle + 1):
             diag = np.diagonal(b_cur, axis1=1, axis2=2)  # (nfit, norb)
-            grad = 2.0 * np.einsum("pij,pj->ij", b_cur, diag, optimize=True)
+            grad = 2.0 * (b_cur.transpose(2, 1, 0) @ diag.T[:, :, None])[..., 0].T
             g_skew = grad - grad.T
             gnorm = float(np.linalg.norm(g_skew))
             if gnorm < self.conv_tol:
@@ -355,7 +355,7 @@ class ER:
                 break
             step = min(0.5, 1.0 / (gnorm + 1.0))
             u = _cayley_step(u, g_skew, step)
-            b_cur = np.einsum("ki,pkl,lj->pij", u, b_mo, u, optimize=True)
+            b_cur = u.T @ b_mo @ u
             self.iters = it
         self.u = u
         self.mo_coeff = c_in @ u

@@ -137,7 +137,7 @@ static int mp2_hess_df_resp_low(const mp2_hess_ctx *restrict ctx, const gdft_dfi
     return 0;
 }
 
-static int mp2_hess_df_resp_cached(const mp2_hess_ctx *restrict ctx, const gdft_dfit *d, const double *v2_d,
+static int mp2_hess_df_resp_store(const mp2_hess_ctx *restrict ctx, const gdft_dfit *d, const double *v2_d,
     const int64_t *aux_atm, const double *first_t_cache, double *rhs_c, double *c_out) {
     const gdft_wfn *w = ctx->w;
     const gdft_cphf_nuc *nuc = ctx->nuc;
@@ -346,7 +346,7 @@ static int mp2_hess_df_resp_c(const mp2_hess_ctx *restrict ctx, const gdft_dfit 
     if (d->mf.low)
         rc = mp2_hess_df_resp_low(ctx, d, v2_d, aux_atm, rhs_c, c_out);
     else if (first_t_cache)
-        rc = mp2_hess_df_resp_cached(ctx, d, v2_d, aux_atm, first_t_cache, rhs_c, c_out);
+        rc = mp2_hess_df_resp_store(ctx, d, v2_d, aux_atm, first_t_cache, rhs_c, c_out);
     else
         rc = mp2_hess_df_resp_direct(ctx, d, v2_d, aux_atm, rhs_c, c_out);
     gdft_arena_free(fn_mark);
