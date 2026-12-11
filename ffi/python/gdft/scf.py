@@ -211,7 +211,7 @@ class _SCFBase:
         self.with_df: bool = True
         self._c_scf_ran: bool = False
         self._fock_op_ptr: Any = None
-        self._fock_op_fin: weakref.finalize | None = None
+        self._fock_op_ref: weakref.finalize | None = None
         self._fock_op_key: tuple[Any, ...] | None = None
         self.auxbasis: str | None = None
         self._cosx: bool | None = None
@@ -266,10 +266,10 @@ class _SCFBase:
             self._c_res = None
 
     def _free_fock_op(self) -> None:
-        fin = getattr(self, "_fock_op_fin", None)
-        if fin is not None:
-            fin()
-            self._fock_op_fin = None
+        ref = getattr(self, "_fock_op_ref", None)
+        if ref is not None:
+            ref()
+            self._fock_op_ref = None
         self._fock_op_ptr = None
         self._fock_op_key = None
 
@@ -314,7 +314,7 @@ class _SCFBase:
             check_rc(rc)
         self._fock_op_ptr = op_ptr
         self._fock_op_key = key
-        self._fock_op_fin = weakref.finalize(self, _fock_op_free, lib, op_ptr)
+        self._fock_op_ref = weakref.finalize(self, _fock_op_free, lib, op_ptr)
         return op_ptr
 
     def _c_cfg(self) -> tuple[ffi.gdft_scf_cfg, list[Any]]:
@@ -558,7 +558,7 @@ class _SCFBase:
         out = copy.copy(self)
         out._c_res = None
         out._fock_op_ptr = None
-        out._fock_op_fin = None
+        out._fock_op_ref = None
         out._fock_op_key = None
         out.converged = False
         return out
