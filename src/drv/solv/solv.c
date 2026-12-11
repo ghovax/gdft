@@ -192,8 +192,9 @@ struct gdft_solv {
     double *p_off, *p_q;
     /* per-cycle buffers: potential, charges, symmetrized response, packed D/F, and incremental state */
     double *volt_f, *chg_f, *back, *d_pack, *f_pack;
-    int has_prev;
+    int has_prev, sub_n, sub_cap;
     double *d_prev, *f_prev, *v_elec_prev, *q_prev;
+    double *sub_v, *sub_q, *sub_tol;
     void *opt;
     /* Domain-decomposition COSMO / PCM state (active when is_dd != 0) */
     int is_dd, is_ddpcm;
@@ -229,6 +230,7 @@ void gdft_solv_close(struct gdft_solv *s) {
     free(s->p_off), free(s->p_q);
     free(s->volt_f), free(s->chg_f), free(s->back), free(s->d_pack), free(s->f_pack);
     free(s->d_prev), free(s->f_prev), free(s->v_elec_prev), free(s->q_prev);
+    free(s->sub_v), free(s->sub_q), free(s->sub_tol);
     free(s);
 }
 
@@ -388,7 +390,7 @@ static int cavity(struct gdft_solv *s, const gdft_mol *m) {
 
 /* Matrix-free PCM cavity operators S, D, R, and K^{-1} via FMM-GMRES (zero O(Np^2) storage). */
 
-static const double _PCM_MF_TOL = 1e-11;
+static const double _PCM_MF_TOL = 1e-10;
 static const int _PCM_MF_MAXIT = 200;
 
 static int pcm_mul_s(const struct gdft_solv *s, int64_t count, const double *x, double alpha, double beta, double *out) {
@@ -437,10 +439,14 @@ static void pcm_apply(const struct gdft_solv *s, int64_t count, double scl, int6
     gdft_pcm_apply_mf(s->pts, s->nrms, s->expn, s->rad, s->areas, s->np, count, scl, trans, s->nthreads, vals);
 }
 
-static int pcm_solve(const struct gdft_solv *s, int64_t count, double scl, int64_t trans, double *rhs) {
+static int pcm_solve_tol(const struct gdft_solv *s, int64_t count, double scl, int64_t trans, double tol, double *rhs) {
     return gdft_pcm_solve_mf(s->pts, s->cpcm ? NULL : s->nrms, s->expn, s->sw,
         s->cpcm ? NULL : s->rad, s->cpcm ? NULL : s->areas,
-        s->np, count, s->cpcm, scl, trans, _PCM_MF_TOL, _PCM_MF_MAXIT, s->nthreads, rhs);
+        s->np, count, s->cpcm, scl, trans, tol, _PCM_MF_MAXIT, s->nthreads, rhs);
+}
+
+static int pcm_solve(const struct gdft_solv *s, int64_t count, double scl, int64_t trans, double *rhs) {
+    return pcm_solve_tol(s, count, scl, trans, _PCM_MF_TOL, rhs);
 }
 
 /* the libcint tables with one s Gaussian of unit charge at every surface point behind the orbital shells */
@@ -822,6 +828,125 @@ static inline void solv_md_acc_le4(int le, double dx, double dy, double dz,
 }
 
 /* Evaluate v_grp[p] += sum_{t,u,v} dh[t,u,v] * R_{t,u,v}(P - C_p) for one primitive pair across all cavity groups. */
+static void solv_md_vpot_grp_le4(int le, double px, double py, double pz, double asym_c0,
+    const double *restrict gx, const double *restrict gy, const double *restrict gz,
+    const double *restrict dh, double tr2, double c3x, double c3y, double c3z, double c4_0,
+    const double c4_2[6], int64_t p0, int64_t p1, double *restrict v_grp) {
+            int64_t p = p0;
+#if defined(__aarch64__) && defined(__ARM_NEON)
+            const float64x2_t vpx = vdupq_n_f64(px), vpy = vdupq_n_f64(py), vpz = vdupq_n_f64(pz);
+            const float64x2_t vc0 = vdupq_n_f64(asym_c0), v1 = vdupq_n_f64(1.0);
+            const float64x2_t vm3 = vdupq_n_f64(-3.0), vm5 = vdupq_n_f64(-5.0), vm7 = vdupq_n_f64(-7.0);
+            for (; p + 2 <= p1; p += 2) {
+                const float64x2_t dx = vsubq_f64(vpx, vld1q_f64(gx + p));
+                const float64x2_t dy = vsubq_f64(vpy, vld1q_f64(gy + p));
+                const float64x2_t dz = vsubq_f64(vpz, vld1q_f64(gz + p));
+                const float64x2_t r2 = vfmaq_f64(vfmaq_f64(vmulq_f64(dx, dx), dy, dy), dz, dz);
+                const float64x2_t ir = vdivq_f64(v1, vsqrtq_f64(r2));
+                const float64x2_t ir2 = vmulq_f64(ir, ir);
+                const float64x2_t b0 = vmulq_f64(vc0, ir);
+                const float64x2_t b1 = vnegq_f64(vmulq_f64(b0, ir2));
+                const float64x2_t b2 = vmulq_f64(vm3, vmulq_f64(b1, ir2));
+                const float64x2_t b3 = vmulq_f64(vm5, vmulq_f64(b2, ir2));
+                const float64x2_t dx2 = vmulq_f64(dx, dx), dy2 = vmulq_f64(dy, dy), dz2 = vmulq_f64(dz, dz);
+                const float64x2_t dot1 = vfmaq_f64(vfmaq_f64(vmulq_f64(dx, vdupq_n_f64(dh[1])), dy, vdupq_n_f64(dh[2])), dz, vdupq_n_f64(dh[3]));
+                const float64x2_t dot2 = vfmaq_f64(
+                    vfmaq_f64(vmulq_f64(dx, vfmaq_f64(vfmaq_f64(vmulq_f64(dx, vdupq_n_f64(dh[4])), dy, vdupq_n_f64(dh[5])), dz, vdupq_n_f64(dh[6]))),
+                        dy, vfmaq_f64(vmulq_f64(dy, vdupq_n_f64(dh[7])), dz, vdupq_n_f64(dh[8]))),
+                    dz2, vdupq_n_f64(dh[9]));
+                const float64x2_t dot3 = vaddq_f64(
+                    vfmaq_f64(vmulq_f64(dx2, vfmaq_f64(vfmaq_f64(vmulq_f64(dx, vdupq_n_f64(dh[10])), dy, vdupq_n_f64(dh[11])), dz, vdupq_n_f64(dh[12]))),
+                        dx, vfmaq_f64(vfmaq_f64(vmulq_f64(dy2, vdupq_n_f64(dh[13])), vmulq_f64(dy, dz), vdupq_n_f64(dh[14])), dz2, vdupq_n_f64(dh[15]))),
+                    vfmaq_f64(vmulq_f64(dy2, vfmaq_f64(vmulq_f64(dy, vdupq_n_f64(dh[16])), dz, vdupq_n_f64(dh[17]))),
+                        dz2, vfmaq_f64(vmulq_f64(dy, vdupq_n_f64(dh[18])), dz, vdupq_n_f64(dh[19]))));
+                float64x2_t acc = vfmaq_f64(vmulq_f64(vdupq_n_f64(dh[0]), b0), vaddq_f64(dot1, vdupq_n_f64(tr2)), b1);
+                const float64x2_t t2 = vfmaq_f64(vfmaq_f64(vfmaq_f64(vaddq_f64(dot2, vdupq_n_f64(c4_0)), dx, vdupq_n_f64(c3x)), dy, vdupq_n_f64(c3y)), dz, vdupq_n_f64(c3z));
+                acc = vfmaq_f64(acc, t2, b2);
+                if (le == 3) {
+                    acc = vfmaq_f64(acc, dot3, b3);
+                } else {
+                    const float64x2_t b4 = vmulq_f64(vm7, vmulq_f64(b3, ir2));
+                    const float64x2_t q3 = vfmaq_f64(vfmaq_f64(vfmaq_f64(
+                        vfmaq_f64(vfmaq_f64(vmulq_f64(dx2, vdupq_n_f64(c4_2[0])), dy2, vdupq_n_f64(c4_2[1])), dz2, vdupq_n_f64(c4_2[2])),
+                        vmulq_f64(dx, dy), vdupq_n_f64(c4_2[3])), vmulq_f64(dx, dz), vdupq_n_f64(c4_2[4])), vmulq_f64(dy, dz), vdupq_n_f64(c4_2[5]));
+                    const float64x2_t p4a = vfmaq_f64(vfmaq_f64(vfmaq_f64(vfmaq_f64(vfmaq_f64(
+                        vmulq_f64(dx2, vdupq_n_f64(dh[20])), vmulq_f64(dx, dy), vdupq_n_f64(dh[21])),
+                        vmulq_f64(dx, dz), vdupq_n_f64(dh[22])), dy2, vdupq_n_f64(dh[23])),
+                        vmulq_f64(dy, dz), vdupq_n_f64(dh[24])), dz2, vdupq_n_f64(dh[25]));
+                    const float64x2_t p4b = vfmaq_f64(
+                        vmulq_f64(dy2, vfmaq_f64(vmulq_f64(dy, vdupq_n_f64(dh[26])), dz, vdupq_n_f64(dh[27]))),
+                        dz2, vfmaq_f64(vmulq_f64(dy, vdupq_n_f64(dh[28])), dz, vdupq_n_f64(dh[29])));
+                    const float64x2_t p4c = vfmaq_f64(vfmaq_f64(vmulq_f64(dy2, vdupq_n_f64(dh[30])), vmulq_f64(dy, dz), vdupq_n_f64(dh[31])), dz2, vdupq_n_f64(dh[32]));
+                    const float64x2_t p4d = vfmaq_f64(vmulq_f64(vmulq_f64(dy, dz), vdupq_n_f64(dh[33])), dz2, vdupq_n_f64(dh[34]));
+                    const float64x2_t dot4 = vfmaq_f64(vfmaq_f64(vfmaq_f64(vmulq_f64(dx2, p4a), dx, p4b), dy2, p4c), dz2, p4d);
+                    acc = vfmaq_f64(vfmaq_f64(acc, vaddq_f64(dot3, q3), b3), dot4, b4);
+                }
+                vst1q_f64(v_grp + p, vaddq_f64(vld1q_f64(v_grp + p), acc));
+            }
+#elif defined(__AVX2__) && defined(__FMA__)
+            const __m256d vpx = _mm256_set1_pd(px), vpy = _mm256_set1_pd(py), vpz = _mm256_set1_pd(pz);
+            const __m256d vc0 = _mm256_set1_pd(asym_c0), v1 = _mm256_set1_pd(1.0);
+            const __m256d vm3 = _mm256_set1_pd(-3.0), vm5 = _mm256_set1_pd(-5.0), vm7 = _mm256_set1_pd(-7.0);
+            for (; p + 4 <= p1; p += 4) {
+                const __m256d dx = _mm256_sub_pd(vpx, _mm256_loadu_pd(gx + p));
+                const __m256d dy = _mm256_sub_pd(vpy, _mm256_loadu_pd(gy + p));
+                const __m256d dz = _mm256_sub_pd(vpz, _mm256_loadu_pd(gz + p));
+                const __m256d r2 = _mm256_fmadd_pd(dz, dz, _mm256_fmadd_pd(dy, dy, _mm256_mul_pd(dx, dx)));
+                const __m256d ir = _mm256_div_pd(v1, _mm256_sqrt_pd(r2));
+                const __m256d ir2 = _mm256_mul_pd(ir, ir);
+                const __m256d b0 = _mm256_mul_pd(vc0, ir);
+                const __m256d b1 = _mm256_sub_pd(_mm256_setzero_pd(), _mm256_mul_pd(b0, ir2));
+                const __m256d b2 = _mm256_mul_pd(vm3, _mm256_mul_pd(b1, ir2));
+                const __m256d b3 = _mm256_mul_pd(vm5, _mm256_mul_pd(b2, ir2));
+                const __m256d dx2 = _mm256_mul_pd(dx, dx), dy2 = _mm256_mul_pd(dy, dy), dz2 = _mm256_mul_pd(dz, dz);
+                const __m256d dot1 = _mm256_fmadd_pd(dz, _mm256_set1_pd(dh[3]), _mm256_fmadd_pd(dy, _mm256_set1_pd(dh[2]), _mm256_mul_pd(dx, _mm256_set1_pd(dh[1]))));
+                const __m256d dot2 = _mm256_fmadd_pd(dz2, _mm256_set1_pd(dh[9]),
+                    _mm256_fmadd_pd(dy, _mm256_fmadd_pd(dz, _mm256_set1_pd(dh[8]), _mm256_mul_pd(dy, _mm256_set1_pd(dh[7]))),
+                        _mm256_mul_pd(dx, _mm256_fmadd_pd(dz, _mm256_set1_pd(dh[6]), _mm256_fmadd_pd(dy, _mm256_set1_pd(dh[5]), _mm256_mul_pd(dx, _mm256_set1_pd(dh[4])))))));
+                const __m256d dot3 = _mm256_add_pd(
+                    _mm256_fmadd_pd(dx, _mm256_fmadd_pd(dz2, _mm256_set1_pd(dh[15]), _mm256_fmadd_pd(_mm256_mul_pd(dy, dz), _mm256_set1_pd(dh[14]), _mm256_mul_pd(dy2, _mm256_set1_pd(dh[13])))),
+                        _mm256_mul_pd(dx2, _mm256_fmadd_pd(dz, _mm256_set1_pd(dh[12]), _mm256_fmadd_pd(dy, _mm256_set1_pd(dh[11]), _mm256_mul_pd(dx, _mm256_set1_pd(dh[10])))))),
+                    _mm256_fmadd_pd(dz2, _mm256_fmadd_pd(dz, _mm256_set1_pd(dh[19]), _mm256_mul_pd(dy, _mm256_set1_pd(dh[18]))),
+                        _mm256_mul_pd(dy2, _mm256_fmadd_pd(dz, _mm256_set1_pd(dh[17]), _mm256_mul_pd(dy, _mm256_set1_pd(dh[16]))))));
+                __m256d acc = _mm256_fmadd_pd(_mm256_add_pd(dot1, _mm256_set1_pd(tr2)), b1, _mm256_mul_pd(_mm256_set1_pd(dh[0]), b0));
+                const __m256d t2 = _mm256_fmadd_pd(dz, _mm256_set1_pd(c3z), _mm256_fmadd_pd(dy, _mm256_set1_pd(c3y), _mm256_fmadd_pd(dx, _mm256_set1_pd(c3x), _mm256_add_pd(dot2, _mm256_set1_pd(c4_0)))));
+                acc = _mm256_fmadd_pd(t2, b2, acc);
+                if (le == 3) {
+                    acc = _mm256_fmadd_pd(dot3, b3, acc);
+                } else {
+                    const __m256d b4 = _mm256_mul_pd(vm7, _mm256_mul_pd(b3, ir2));
+                    const __m256d q3 = _mm256_fmadd_pd(_mm256_mul_pd(dy, dz), _mm256_set1_pd(c4_2[5]),
+                        _mm256_fmadd_pd(_mm256_mul_pd(dx, dz), _mm256_set1_pd(c4_2[4]),
+                            _mm256_fmadd_pd(_mm256_mul_pd(dx, dy), _mm256_set1_pd(c4_2[3]),
+                                _mm256_fmadd_pd(dz2, _mm256_set1_pd(c4_2[2]), _mm256_fmadd_pd(dy2, _mm256_set1_pd(c4_2[1]), _mm256_mul_pd(dx2, _mm256_set1_pd(c4_2[0])))))));
+                    const __m256d p4a = _mm256_fmadd_pd(dz2, _mm256_set1_pd(dh[25]),
+                        _mm256_fmadd_pd(_mm256_mul_pd(dy, dz), _mm256_set1_pd(dh[24]),
+                            _mm256_fmadd_pd(dy2, _mm256_set1_pd(dh[23]),
+                                _mm256_fmadd_pd(_mm256_mul_pd(dx, dz), _mm256_set1_pd(dh[22]),
+                                    _mm256_fmadd_pd(_mm256_mul_pd(dx, dy), _mm256_set1_pd(dh[21]), _mm256_mul_pd(dx2, _mm256_set1_pd(dh[20])))))));
+                    const __m256d p4b = _mm256_fmadd_pd(dz2, _mm256_fmadd_pd(dz, _mm256_set1_pd(dh[29]), _mm256_mul_pd(dy, _mm256_set1_pd(dh[28]))),
+                        _mm256_mul_pd(dy2, _mm256_fmadd_pd(dz, _mm256_set1_pd(dh[27]), _mm256_mul_pd(dy, _mm256_set1_pd(dh[26])))));
+                    const __m256d p4c = _mm256_fmadd_pd(dz2, _mm256_set1_pd(dh[32]), _mm256_fmadd_pd(_mm256_mul_pd(dy, dz), _mm256_set1_pd(dh[31]), _mm256_mul_pd(dy2, _mm256_set1_pd(dh[30]))));
+                    const __m256d p4d = _mm256_fmadd_pd(dz2, _mm256_set1_pd(dh[34]), _mm256_mul_pd(_mm256_mul_pd(dy, dz), _mm256_set1_pd(dh[33])));
+                    const __m256d dot4 = _mm256_fmadd_pd(dz2, p4d, _mm256_fmadd_pd(dy2, p4c, _mm256_fmadd_pd(dx, p4b, _mm256_mul_pd(dx2, p4a))));
+                    acc = _mm256_fmadd_pd(dot4, b4, _mm256_fmadd_pd(_mm256_add_pd(dot3, q3), b3, acc));
+                }
+                _mm256_storeu_pd(v_grp + p, _mm256_add_pd(_mm256_loadu_pd(v_grp + p), acc));
+            }
+#endif
+            for (; p < p1; p++) {
+                const double dx = px - gx[p], dy = py - gy[p], dz = pz - gz[p];
+                const double ir = 1.0 / sqrt(dx * dx + dy * dy + dz * dz), ir2 = ir * ir;
+                double bm[5];
+                bm[0] = asym_c0 * ir;
+                bm[1] = -bm[0] * ir2;
+                bm[2] = -3.0 * bm[1] * ir2;
+                bm[3] = -5.0 * bm[2] * ir2;
+                bm[4] = -7.0 * bm[3] * ir2;
+                v_grp[p] += solv_md_dot_le4(le, dx, dy, dz, dh, bm, tr2, c3x, c3y, c3z, c4_0, c4_2);
+            }
+}
+
 static void solv_md_vpot_prim(const struct gdft_solv *s, int le, double z, double px, double py, double pz,
     const double *restrict dh, double *restrict v_grp) {
     const int nh = _SOLV_H_OFF[le + 1];
@@ -923,17 +1048,7 @@ static void solv_md_vpot_prim(const struct gdft_solv *s, int le, double z, doubl
                 v_grp[p] += acc;
             }
         } else if (all_asym && le <= 4) {
-            for (int64_t p = p0; p < p1; p++) {
-                const double dx = px - gx[p], dy = py - gy[p], dz = pz - gz[p];
-                const double ir = 1.0 / sqrt(dx * dx + dy * dy + dz * dz), ir2 = ir * ir;
-                double bm[5];
-                bm[0] = asym_c0 * ir;
-                bm[1] = -bm[0] * ir2;
-                bm[2] = -3.0 * bm[1] * ir2;
-                bm[3] = -5.0 * bm[2] * ir2;
-                bm[4] = -7.0 * bm[3] * ir2;
-                v_grp[p] += solv_md_dot_le4(le, dx, dy, dz, dh, bm, tr2, c3x, c3y, c3z, c4_0, c4_2);
-            }
+            solv_md_vpot_grp_le4(le, px, py, pz, asym_c0, gx, gy, gz, dh, tr2, c3x, c3y, c3z, c4_0, c4_2, p0, p1, v_grp);
         } else if (all_asym) {
             double bm[9], rv[165];
             for (int64_t p = p0; p < p1; p++) {
@@ -992,6 +1107,148 @@ static void solv_md_vpot_prim(const struct gdft_solv *s, int le, double z, doubl
 }
 
 /* Accumulate rh[t,u,v] += sum_p q_grp[p] * R_{t,u,v}(P - C_p) for one primitive pair across all cavity groups. */
+static void solv_md_fock_grp_le4(int le, int nh, double px, double py, double pz, double asym_c0,
+    const double *restrict gx, const double *restrict gy, const double *restrict gz,
+    const double *restrict q_grp, int64_t p0, int64_t p1, double *restrict rh) {
+    (void)nh;
+            int64_t p = p0;
+#if defined(__aarch64__) && defined(__ARM_NEON)
+            const float64x2_t vpx = vdupq_n_f64(px), vpy = vdupq_n_f64(py), vpz = vdupq_n_f64(pz);
+            const float64x2_t vc0 = vdupq_n_f64(asym_c0), v1 = vdupq_n_f64(1.0);
+            const float64x2_t v3 = vdupq_n_f64(3.0), v6 = vdupq_n_f64(6.0);
+            const float64x2_t vm3 = vdupq_n_f64(-3.0), vm5 = vdupq_n_f64(-5.0), vm7 = vdupq_n_f64(-7.0);
+            float64x2_t vr[35];
+            for (int h = 0; h < nh; h++) vr[h] = vdupq_n_f64(0.0);
+            for (; p + 2 <= p1; p += 2) {
+                const float64x2_t qp = vld1q_f64(q_grp + p);
+                const float64x2_t dx = vsubq_f64(vpx, vld1q_f64(gx + p));
+                const float64x2_t dy = vsubq_f64(vpy, vld1q_f64(gy + p));
+                const float64x2_t dz = vsubq_f64(vpz, vld1q_f64(gz + p));
+                const float64x2_t r2 = vfmaq_f64(vfmaq_f64(vmulq_f64(dx, dx), dy, dy), dz, dz);
+                const float64x2_t ir = vdivq_f64(v1, vsqrtq_f64(r2));
+                const float64x2_t ir2 = vmulq_f64(ir, ir);
+                const float64x2_t b0 = vmulq_f64(vmulq_f64(vc0, ir), qp);
+                const float64x2_t b1 = vnegq_f64(vmulq_f64(b0, ir2));
+                const float64x2_t b2 = vmulq_f64(vm3, vmulq_f64(b1, ir2));
+                const float64x2_t b3 = vmulq_f64(vm5, vmulq_f64(b2, ir2));
+                const float64x2_t dx2 = vmulq_f64(dx, dx), dy2 = vmulq_f64(dy, dy), dz2 = vmulq_f64(dz, dz);
+                const float64x2_t dxb2 = vmulq_f64(dx, b2), dyb2 = vmulq_f64(dy, b2), dzb2 = vmulq_f64(dz, b2);
+                const float64x2_t dxb3 = vmulq_f64(dx, b3), dyb3 = vmulq_f64(dy, b3), dzb3 = vmulq_f64(dz, b3);
+                vr[0] = vaddq_f64(vr[0], b0);
+                vr[1] = vfmaq_f64(vr[1], dx, b1); vr[2] = vfmaq_f64(vr[2], dy, b1); vr[3] = vfmaq_f64(vr[3], dz, b1);
+                vr[4] = vaddq_f64(vr[4], vfmaq_f64(b1, dx, dxb2)); vr[5] = vfmaq_f64(vr[5], dx, dyb2); vr[6] = vfmaq_f64(vr[6], dx, dzb2);
+                vr[7] = vaddq_f64(vr[7], vfmaq_f64(b1, dy, dyb2)); vr[8] = vfmaq_f64(vr[8], dy, dzb2); vr[9] = vaddq_f64(vr[9], vfmaq_f64(b1, dz, dzb2));
+                vr[10] = vaddq_f64(vr[10], vfmaq_f64(vmulq_f64(v3, dxb2), dx2, dxb3));
+                vr[11] = vaddq_f64(vr[11], vfmaq_f64(dyb2, dx2, dyb3));
+                vr[12] = vaddq_f64(vr[12], vfmaq_f64(dzb2, dx2, dzb3));
+                vr[13] = vaddq_f64(vr[13], vfmaq_f64(dxb2, dy2, dxb3));
+                vr[14] = vfmaq_f64(vr[14], vmulq_f64(dx, dy), dzb3);
+                vr[15] = vaddq_f64(vr[15], vfmaq_f64(dxb2, dz2, dxb3));
+                vr[16] = vaddq_f64(vr[16], vfmaq_f64(vmulq_f64(v3, dyb2), dy2, dyb3));
+                vr[17] = vaddq_f64(vr[17], vfmaq_f64(dzb2, dy2, dzb3));
+                vr[18] = vaddq_f64(vr[18], vfmaq_f64(dyb2, dz2, dyb3));
+                vr[19] = vaddq_f64(vr[19], vfmaq_f64(vmulq_f64(v3, dzb2), dz2, dzb3));
+                if (le == 4) {
+                    const float64x2_t b4 = vmulq_f64(vm7, vmulq_f64(b3, ir2));
+                    const float64x2_t dx3 = vmulq_f64(dx2, dx), dy3 = vmulq_f64(dy2, dy), dz3 = vmulq_f64(dz2, dz);
+                    const float64x2_t dx2b3 = vmulq_f64(dx2, b3), dy2b3 = vmulq_f64(dy2, b3), dz2b3 = vmulq_f64(dz2, b3);
+                    const float64x2_t dxdyb3 = vmulq_f64(dx, dyb3), dxdzb3 = vmulq_f64(dx, dzb3), dydzb3 = vmulq_f64(dy, dzb3);
+                    vr[20] = vaddq_f64(vr[20], vfmaq_f64(vfmaq_f64(vmulq_f64(v3, b2), v6, dx2b3), vmulq_f64(dx3, dx), b4));
+                    vr[21] = vaddq_f64(vr[21], vfmaq_f64(vmulq_f64(v3, dxdyb3), vmulq_f64(dx3, dy), b4));
+                    vr[22] = vaddq_f64(vr[22], vfmaq_f64(vmulq_f64(v3, dxdzb3), vmulq_f64(dx3, dz), b4));
+                    vr[23] = vaddq_f64(vr[23], vfmaq_f64(vaddq_f64(b2, vaddq_f64(dx2b3, dy2b3)), vmulq_f64(dx2, dy2), b4));
+                    vr[24] = vaddq_f64(vr[24], vfmaq_f64(dydzb3, vmulq_f64(dx2, vmulq_f64(dy, dz)), b4));
+                    vr[25] = vaddq_f64(vr[25], vfmaq_f64(vaddq_f64(b2, vaddq_f64(dx2b3, dz2b3)), vmulq_f64(dx2, dz2), b4));
+                    vr[26] = vaddq_f64(vr[26], vfmaq_f64(vmulq_f64(v3, dxdyb3), vmulq_f64(dx, dy3), b4));
+                    vr[27] = vaddq_f64(vr[27], vfmaq_f64(dxdzb3, vmulq_f64(vmulq_f64(dx, dy2), dz), b4));
+                    vr[28] = vaddq_f64(vr[28], vfmaq_f64(dxdyb3, vmulq_f64(vmulq_f64(dx, dy), dz2), b4));
+                    vr[29] = vaddq_f64(vr[29], vfmaq_f64(vmulq_f64(v3, dxdzb3), vmulq_f64(dx, dz3), b4));
+                    vr[30] = vaddq_f64(vr[30], vfmaq_f64(vfmaq_f64(vmulq_f64(v3, b2), v6, dy2b3), vmulq_f64(dy3, dy), b4));
+                    vr[31] = vaddq_f64(vr[31], vfmaq_f64(vmulq_f64(v3, dydzb3), vmulq_f64(dy3, dz), b4));
+                    vr[32] = vaddq_f64(vr[32], vfmaq_f64(vaddq_f64(b2, vaddq_f64(dy2b3, dz2b3)), vmulq_f64(dy2, dz2), b4));
+                    vr[33] = vaddq_f64(vr[33], vfmaq_f64(vmulq_f64(v3, dydzb3), vmulq_f64(dy, dz3), b4));
+                    vr[34] = vaddq_f64(vr[34], vfmaq_f64(vfmaq_f64(vmulq_f64(v3, b2), v6, dz2b3), vmulq_f64(dz3, dz), b4));
+                }
+            }
+            for (int h = 0; h < nh; h++) rh[h] += vaddvq_f64(vr[h]);
+#elif defined(__AVX2__) && defined(__FMA__)
+            const __m256d vpx = _mm256_set1_pd(px), vpy = _mm256_set1_pd(py), vpz = _mm256_set1_pd(pz);
+            const __m256d vc0 = _mm256_set1_pd(asym_c0), v1 = _mm256_set1_pd(1.0);
+            const __m256d v3 = _mm256_set1_pd(3.0), v6 = _mm256_set1_pd(6.0);
+            const __m256d vm3 = _mm256_set1_pd(-3.0), vm5 = _mm256_set1_pd(-5.0), vm7 = _mm256_set1_pd(-7.0);
+            __m256d vr[35];
+            for (int h = 0; h < nh; h++) vr[h] = _mm256_setzero_pd();
+            for (; p + 4 <= p1; p += 4) {
+                const __m256d qp = _mm256_loadu_pd(q_grp + p);
+                const __m256d dx = _mm256_sub_pd(vpx, _mm256_loadu_pd(gx + p));
+                const __m256d dy = _mm256_sub_pd(vpy, _mm256_loadu_pd(gy + p));
+                const __m256d dz = _mm256_sub_pd(vpz, _mm256_loadu_pd(gz + p));
+                const __m256d r2 = _mm256_fmadd_pd(dz, dz, _mm256_fmadd_pd(dy, dy, _mm256_mul_pd(dx, dx)));
+                const __m256d ir = _mm256_div_pd(v1, _mm256_sqrt_pd(r2));
+                const __m256d ir2 = _mm256_mul_pd(ir, ir);
+                const __m256d b0 = _mm256_mul_pd(_mm256_mul_pd(vc0, ir), qp);
+                const __m256d b1 = _mm256_sub_pd(_mm256_setzero_pd(), _mm256_mul_pd(b0, ir2));
+                const __m256d b2 = _mm256_mul_pd(vm3, _mm256_mul_pd(b1, ir2));
+                const __m256d b3 = _mm256_mul_pd(vm5, _mm256_mul_pd(b2, ir2));
+                const __m256d dx2 = _mm256_mul_pd(dx, dx), dy2 = _mm256_mul_pd(dy, dy), dz2 = _mm256_mul_pd(dz, dz);
+                const __m256d dxb2 = _mm256_mul_pd(dx, b2), dyb2 = _mm256_mul_pd(dy, b2), dzb2 = _mm256_mul_pd(dz, b2);
+                const __m256d dxb3 = _mm256_mul_pd(dx, b3), dyb3 = _mm256_mul_pd(dy, b3), dzb3 = _mm256_mul_pd(dz, b3);
+                vr[0] = _mm256_add_pd(vr[0], b0);
+                vr[1] = _mm256_fmadd_pd(dx, b1, vr[1]); vr[2] = _mm256_fmadd_pd(dy, b1, vr[2]); vr[3] = _mm256_fmadd_pd(dz, b1, vr[3]);
+                vr[4] = _mm256_add_pd(vr[4], _mm256_fmadd_pd(dx, dxb2, b1)); vr[5] = _mm256_fmadd_pd(dx, dyb2, vr[5]); vr[6] = _mm256_fmadd_pd(dx, dzb2, vr[6]);
+                vr[7] = _mm256_add_pd(vr[7], _mm256_fmadd_pd(dy, dyb2, b1)); vr[8] = _mm256_fmadd_pd(dy, dzb2, vr[8]); vr[9] = _mm256_add_pd(vr[9], _mm256_fmadd_pd(dz, dzb2, b1));
+                vr[10] = _mm256_add_pd(vr[10], _mm256_fmadd_pd(dx2, dxb3, _mm256_mul_pd(v3, dxb2)));
+                vr[11] = _mm256_add_pd(vr[11], _mm256_fmadd_pd(dx2, dyb3, dyb2));
+                vr[12] = _mm256_add_pd(vr[12], _mm256_fmadd_pd(dx2, dzb3, dzb2));
+                vr[13] = _mm256_add_pd(vr[13], _mm256_fmadd_pd(dy2, dxb3, dxb2));
+                vr[14] = _mm256_fmadd_pd(_mm256_mul_pd(dx, dy), dzb3, vr[14]);
+                vr[15] = _mm256_add_pd(vr[15], _mm256_fmadd_pd(dz2, dxb3, dxb2));
+                vr[16] = _mm256_add_pd(vr[16], _mm256_fmadd_pd(dy2, dyb3, _mm256_mul_pd(v3, dyb2)));
+                vr[17] = _mm256_add_pd(vr[17], _mm256_fmadd_pd(dy2, dzb3, dzb2));
+                vr[18] = _mm256_add_pd(vr[18], _mm256_fmadd_pd(dz2, dyb3, dyb2));
+                vr[19] = _mm256_add_pd(vr[19], _mm256_fmadd_pd(dz2, dzb3, _mm256_mul_pd(v3, dzb2)));
+                if (le == 4) {
+                    const __m256d b4 = _mm256_mul_pd(vm7, _mm256_mul_pd(b3, ir2));
+                    const __m256d dx3 = _mm256_mul_pd(dx2, dx), dy3 = _mm256_mul_pd(dy2, dy), dz3 = _mm256_mul_pd(dz2, dz);
+                    const __m256d dx2b3 = _mm256_mul_pd(dx2, b3), dy2b3 = _mm256_mul_pd(dy2, b3), dz2b3 = _mm256_mul_pd(dz2, b3);
+                    const __m256d dxdyb3 = _mm256_mul_pd(dx, dyb3), dxdzb3 = _mm256_mul_pd(dx, dzb3), dydzb3 = _mm256_mul_pd(dy, dzb3);
+                    vr[20] = _mm256_add_pd(vr[20], _mm256_fmadd_pd(_mm256_mul_pd(dx3, dx), b4, _mm256_fmadd_pd(v6, dx2b3, _mm256_mul_pd(v3, b2))));
+                    vr[21] = _mm256_add_pd(vr[21], _mm256_fmadd_pd(_mm256_mul_pd(dx3, dy), b4, _mm256_mul_pd(v3, dxdyb3)));
+                    vr[22] = _mm256_add_pd(vr[22], _mm256_fmadd_pd(_mm256_mul_pd(dx3, dz), b4, _mm256_mul_pd(v3, dxdzb3)));
+                    vr[23] = _mm256_add_pd(vr[23], _mm256_fmadd_pd(_mm256_mul_pd(dx2, dy2), b4, _mm256_add_pd(b2, _mm256_add_pd(dx2b3, dy2b3))));
+                    vr[24] = _mm256_add_pd(vr[24], _mm256_fmadd_pd(_mm256_mul_pd(dx2, _mm256_mul_pd(dy, dz)), b4, dydzb3));
+                    vr[25] = _mm256_add_pd(vr[25], _mm256_fmadd_pd(_mm256_mul_pd(dx2, dz2), b4, _mm256_add_pd(b2, _mm256_add_pd(dx2b3, dz2b3))));
+                    vr[26] = _mm256_add_pd(vr[26], _mm256_fmadd_pd(_mm256_mul_pd(dx, dy3), b4, _mm256_mul_pd(v3, dxdyb3)));
+                    vr[27] = _mm256_add_pd(vr[27], _mm256_fmadd_pd(_mm256_mul_pd(_mm256_mul_pd(dx, dy2), dz), b4, dxdzb3));
+                    vr[28] = _mm256_add_pd(vr[28], _mm256_fmadd_pd(_mm256_mul_pd(_mm256_mul_pd(dx, dy), dz2), b4, dxdyb3));
+                    vr[29] = _mm256_add_pd(vr[29], _mm256_fmadd_pd(_mm256_mul_pd(dx, dz3), b4, _mm256_mul_pd(v3, dxdzb3)));
+                    vr[30] = _mm256_add_pd(vr[30], _mm256_fmadd_pd(_mm256_mul_pd(dy3, dy), b4, _mm256_fmadd_pd(v6, dy2b3, _mm256_mul_pd(v3, b2))));
+                    vr[31] = _mm256_add_pd(vr[31], _mm256_fmadd_pd(_mm256_mul_pd(dy3, dz), b4, _mm256_mul_pd(v3, dydzb3)));
+                    vr[32] = _mm256_add_pd(vr[32], _mm256_fmadd_pd(_mm256_mul_pd(dy2, dz2), b4, _mm256_add_pd(b2, _mm256_add_pd(dy2b3, dz2b3))));
+                    vr[33] = _mm256_add_pd(vr[33], _mm256_fmadd_pd(_mm256_mul_pd(dy, dz3), b4, _mm256_mul_pd(v3, dydzb3)));
+                    vr[34] = _mm256_add_pd(vr[34], _mm256_fmadd_pd(_mm256_mul_pd(dz3, dz), b4, _mm256_fmadd_pd(v6, dz2b3, _mm256_mul_pd(v3, b2))));
+                }
+            }
+            for (int h = 0; h < nh; h++) {
+                double lane[4];
+                _mm256_storeu_pd(lane, vr[h]);
+                rh[h] += lane[0] + lane[1] + lane[2] + lane[3];
+            }
+#endif
+            for (; p < p1; p++) {
+                const double qp = q_grp[p];
+                const double dx = px - gx[p], dy = py - gy[p], dz = pz - gz[p];
+                const double ir = 1.0 / sqrt(dx * dx + dy * dy + dz * dz), ir2 = ir * ir;
+                double bm[5];
+                bm[0] = asym_c0 * ir * qp;
+                bm[1] = -bm[0] * ir2;
+                bm[2] = -3.0 * bm[1] * ir2;
+                bm[3] = -5.0 * bm[2] * ir2;
+                bm[4] = -7.0 * bm[3] * ir2;
+                solv_md_acc_le4(le, dx, dy, dz, bm, rh);
+            }
+}
+
 static void solv_md_fock_prim(const struct gdft_solv *s, int le, double z, double px, double py, double pz,
     const double *restrict q_grp, const double *restrict g_qmax, double qij, double *restrict rh) {
     const int nh = _SOLV_H_OFF[le + 1];
@@ -1121,18 +1378,7 @@ static void solv_md_fock_prim(const struct gdft_solv *s, int le, double z, doubl
                 rh[7] += asym_c0 * ryy; rh[8] += asym_c0 * ryz; rh[9] += asym_c0 * rzz;
             }
         } else if (all_asym && le <= 4) {
-            for (int64_t p = p0; p < p1; p++) {
-                const double qp = q_grp[p];
-                const double dx = px - gx[p], dy = py - gy[p], dz = pz - gz[p];
-                const double ir = 1.0 / sqrt(dx * dx + dy * dy + dz * dz), ir2 = ir * ir;
-                double bm[5];
-                bm[0] = asym_c0 * ir * qp;
-                bm[1] = -bm[0] * ir2;
-                bm[2] = -3.0 * bm[1] * ir2;
-                bm[3] = -5.0 * bm[2] * ir2;
-                bm[4] = -7.0 * bm[3] * ir2;
-                solv_md_acc_le4(le, dx, dy, dz, bm, rh);
-            }
+            solv_md_fock_grp_le4(le, nh, px, py, pz, asym_c0, gx, gy, gz, q_grp, p0, p1, rh);
         } else if (all_asym) {
             double bm[9], rv[165];
             for (int64_t p = p0; p < p1; p++) {
@@ -1338,6 +1584,142 @@ static void solv_md_fock_atom_asym(const struct gdft_solv *s, int le, double px,
 }
 
 /* v_out[p] += scale * sum_{mu,nu} dpack[r] * <mu nu | g_p> using direct MD + SIMD + atom-collapsed asymptotic 1/R. */
+/* Short-range (Boys - asym) correction for an on-atom primitive pair on non-asymptotic groups only. */
+static void solv_md_vpot_prim_sr(const struct gdft_solv *s, int le, double z, double px, double py, double pz,
+    const double *restrict dh, double *restrict v_grp) {
+    const int nh = _SOLV_H_OFF[le + 1];
+    const double *restrict btbl = s->boys_tbl;
+    const double *restrict gx = s->g_x, *restrict gy = s->g_y, *restrict gz = s->g_z, *restrict gal = s->g_al;
+    const double asym_c0 = 0.5 * sqrt(M_PI / z);
+    const int64_t ngrp = s->ngrp;
+    const double tr2 = le >= 2 ? (dh[4] + dh[7] + dh[9]) : 0.0;
+    const double c3x = le >= 3 ? (3.0 * dh[10] + dh[13] + dh[15]) : 0.0;
+    const double c3y = le >= 3 ? (dh[11] + 3.0 * dh[16] + dh[18]) : 0.0;
+    const double c3z = le >= 3 ? (dh[12] + dh[17] + 3.0 * dh[19]) : 0.0;
+    const double c4_0 = le >= 4 ? (3.0 * (dh[20] + dh[30] + dh[34]) + dh[23] + dh[25] + dh[32]) : 0.0;
+    const double c4_2[6] = {
+        le >= 4 ? (6.0 * dh[20] + dh[23] + dh[25]) : 0.0,
+        le >= 4 ? (dh[23] + 6.0 * dh[30] + dh[32]) : 0.0,
+        le >= 4 ? (dh[25] + dh[32] + 6.0 * dh[34]) : 0.0,
+        le >= 4 ? (3.0 * dh[21] + 3.0 * dh[26] + dh[28]) : 0.0,
+        le >= 4 ? (3.0 * dh[22] + dh[27] + 3.0 * dh[29]) : 0.0,
+        le >= 4 ? (dh[24] + 3.0 * dh[31] + 3.0 * dh[33]) : 0.0
+    };
+    for (int64_t g = 0; g < ngrp; g++) {
+        const int64_t p0 = s->g_off[g], p1 = s->g_off[g + 1];
+        if (p0 >= p1) continue;
+        const double dcx = px - s->g_ctr[3 * g + 0], dcy = py - s->g_ctr[3 * g + 1], dcz = pz - s->g_ctr[3 * g + 2];
+        const double dist = sqrt(dcx * dcx + dcy * dcy + dcz * dcz) - s->g_rad[g];
+        const double al_min = s->g_min_al[g];
+        if ((dist > 0.0) && ((z * al_min / (z + al_min)) * dist * dist > _SOLV_ASYM_T))
+            continue;
+        if (le <= 4) {
+            double f[5], bm[5];
+            for (int64_t p = p0; p < p1; p++) {
+                const double dx = px - gx[p], dy = py - gy[p], dz = pz - gz[p];
+                const double r2 = dx * dx + dy * dy + dz * dz;
+                const double al = gal[p], inv_za = 1.0 / (z + al);
+                const double rho = z * al * inv_za, t = rho * r2;
+                if (t > _SOLV_ASYM_T) continue;
+                const double sfac = sqrt(al * inv_za);
+                solv_boys_eval(btbl, le, t, f);
+                const double ir = 1.0 / sqrt(r2), ir2 = ir * ir;
+                double m2r = sfac, ac = asym_c0 * ir;
+                for (int m = 0; m <= le; m++) {
+                    bm[m] = m2r * f[m] - ac;
+                    m2r *= -2.0 * rho;
+                    ac *= -(double)(2 * m + 1) * ir2;
+                }
+                v_grp[p] += solv_md_dot_le4(le, dx, dy, dz, dh, bm, tr2, c3x, c3y, c3z, c4_0, c4_2);
+            }
+        } else {
+            double f[9], bm[9], rv[165];
+            for (int64_t p = p0; p < p1; p++) {
+                const double dx = px - gx[p], dy = py - gy[p], dz = pz - gz[p];
+                const double r2 = dx * dx + dy * dy + dz * dz;
+                const double al = gal[p], inv_za = 1.0 / (z + al);
+                const double rho = z * al * inv_za, t = rho * r2;
+                if (t > _SOLV_ASYM_T) continue;
+                const double sfac = sqrt(al * inv_za);
+                solv_boys_eval(btbl, le, t, f);
+                const double ir = 1.0 / sqrt(r2), ir2 = ir * ir;
+                double m2r = sfac, ac = asym_c0 * ir;
+                for (int m = 0; m <= le; m++) {
+                    bm[m] = m2r * f[m] - ac;
+                    m2r *= -2.0 * rho;
+                    ac *= -(double)(2 * m + 1) * ir2;
+                }
+                solv_md_r_build(le, dx, dy, dz, bm, rv);
+                double acc = 0.0;
+                for (int h = 0; h < nh; h++)
+                    acc += dh[h] * rv[h];
+                v_grp[p] += acc;
+            }
+        }
+    }
+}
+
+static void solv_md_fock_prim_sr(const struct gdft_solv *s, int le, double z, double px, double py, double pz,
+    const double *restrict q_grp, const double *restrict g_qmax, double qij, double *restrict rh) {
+    const int nh = _SOLV_H_OFF[le + 1];
+    const double *restrict btbl = s->boys_tbl;
+    const double *restrict gx = s->g_x, *restrict gy = s->g_y, *restrict gz = s->g_z, *restrict gal = s->g_al;
+    const double asym_c0 = 0.5 * sqrt(M_PI / z);
+    const int64_t ngrp = s->ngrp;
+    for (int64_t g = 0; g < ngrp; g++) {
+        const int64_t p0 = s->g_off[g], p1 = s->g_off[g + 1];
+        if (p0 >= p1 || qij * g_qmax[g] < _SOLV_INC_TOL) continue;
+        const double dcx = px - s->g_ctr[3 * g + 0], dcy = py - s->g_ctr[3 * g + 1], dcz = pz - s->g_ctr[3 * g + 2];
+        const double dist = sqrt(dcx * dcx + dcy * dcy + dcz * dcz) - s->g_rad[g];
+        const double al_min = s->g_min_al[g];
+        if ((dist > 0.0) && ((z * al_min / (z + al_min)) * dist * dist > _SOLV_ASYM_T))
+            continue;
+        if (le <= 4) {
+            double f[5], bm[5];
+            for (int64_t p = p0; p < p1; p++) {
+                const double qp = q_grp[p];
+                const double dx = px - gx[p], dy = py - gy[p], dz = pz - gz[p];
+                const double r2 = dx * dx + dy * dy + dz * dz;
+                const double al = gal[p], inv_za = 1.0 / (z + al);
+                const double rho = z * al * inv_za, t = rho * r2;
+                if (t > _SOLV_ASYM_T) continue;
+                const double sfac = sqrt(al * inv_za) * qp;
+                solv_boys_eval(btbl, le, t, f);
+                const double ir = 1.0 / sqrt(r2), ir2 = ir * ir;
+                double m2r = sfac, ac = asym_c0 * ir * qp;
+                for (int m = 0; m <= le; m++) {
+                    bm[m] = m2r * f[m] - ac;
+                    m2r *= -2.0 * rho;
+                    ac *= -(double)(2 * m + 1) * ir2;
+                }
+                solv_md_acc_le4(le, dx, dy, dz, bm, rh);
+            }
+        } else {
+            double f[9], bm[9], rv[165];
+            for (int64_t p = p0; p < p1; p++) {
+                const double qp = q_grp[p];
+                const double dx = px - gx[p], dy = py - gy[p], dz = pz - gz[p];
+                const double r2 = dx * dx + dy * dy + dz * dz;
+                const double al = gal[p], inv_za = 1.0 / (z + al);
+                const double rho = z * al * inv_za, t = rho * r2;
+                if (t > _SOLV_ASYM_T) continue;
+                const double sfac = sqrt(al * inv_za) * qp;
+                solv_boys_eval(btbl, le, t, f);
+                const double ir = 1.0 / sqrt(r2), ir2 = ir * ir;
+                double m2r = sfac, ac = asym_c0 * ir * qp;
+                for (int m = 0; m <= le; m++) {
+                    bm[m] = m2r * f[m] - ac;
+                    m2r *= -2.0 * rho;
+                    ac *= -(double)(2 * m + 1) * ir2;
+                }
+                solv_md_r_build(le, dx, dy, dz, bm, rv);
+                for (int h = 0; h < nh; h++)
+                    rh[h] += rv[h];
+            }
+        }
+    }
+}
+
 static int solv_vpot_packed(const struct gdft_solv *s, const gdft_mol *m, const double *dpack, double scale, double *v_out) {
     GDFT_SPAN_FN("pcm");
     const int64_t np = s->np, npairs = s->npairs;
@@ -1348,9 +1730,10 @@ static int solv_vpot_packed(const struct gdft_solv *s, const gdft_mol *m, const 
     const size_t vp_stride = ((size_t)np + 7u) & ~(size_t)7u;
     const gdft_mark vm = gdft_arena_mark();
     double *vp_parts = gdft_take_zeros((size_t)nth * vp_stride * sizeof(double));
-    double *a_zcut = gdft_take((size_t)(natm > 0 ? natm : 1) * sizeof(double));
-    double *a_dh_parts = gdft_take_zeros((size_t)nth * (size_t)(natm > 0 ? natm : 1) * 165u * sizeof(double));
-    int *a_le_parts = gdft_take_zeros((size_t)nth * (size_t)(natm > 0 ? natm : 1) * sizeof(int));
+    const size_t natm_s = (size_t)(natm > 0 ? natm : 1);
+    double *a_zcut = gdft_take(natm_s * sizeof(double));
+    double *a_dh_parts = gdft_take_zeros((size_t)nth * natm_s * 165u * sizeof(double));
+    int *a_le_parts = gdft_take_zeros((size_t)nth * natm_s * sizeof(int));
     if (!vp_parts || !a_zcut || !a_dh_parts || !a_le_parts)
         return gdft_arena_free(vm), -1;
     solv_atom_zcut(s, m, a_zcut);
@@ -1515,14 +1898,16 @@ static int solv_vpot_packed(const struct gdft_solv *s, const gdft_mol *m, const 
                     if (dh_max < 1e-16)
                         continue;
                     const int at_a = ba[ATOM_OF], at_b = bb[ATOM_OF];
-                    if (at_a == at_b && z > a_zcut[at_a]) {
+                    if (at_a == at_b) {
                         const double sc = 0.5 * sqrt(M_PI / z);
-                        double *restrict ad = a_dh_parts + ((size_t)gdft_tid() * (size_t)natm + (size_t)at_a) * 165u;
+                        double *restrict ad = a_dh_parts + ((size_t)gdft_tid() * natm_s + (size_t)at_a) * 165u;
                         for (int h = 0; h < nh; h++)
                             ad[h] += sc * dh[h];
-                        int *al = a_le_parts + (size_t)gdft_tid() * (size_t)natm + (size_t)at_a;
+                        int *al = a_le_parts + (size_t)gdft_tid() * natm_s + (size_t)at_a;
                         if (le + 1 > *al)
                             *al = le + 1;
+                        if (z <= a_zcut[at_a])
+                            solv_md_vpot_prim_sr(s, le, z, px, py, pz, dh, mine);
                     } else {
                         solv_md_vpot_prim(s, le, z, px, py, pz, dh, mine);
                     }
@@ -1554,6 +1939,7 @@ static int solv_vpot_packed(const struct gdft_solv *s, const gdft_mol *m, const 
             const double *ra = m->env + m->atm[a * ATM_SLOTS + PTR_COORD];
             solv_md_vpot_atom_asym(s, le, ra[0], ra[1], ra[2], dh_sum, mine);
         }
+
     }
     const int64_t *restrict gidx = s->g_idx;
     for (int t = 0; t < nth; t++) {
@@ -1601,9 +1987,10 @@ static int solv_fock_packed(const struct gdft_solv *s, const gdft_mol *m, const 
     const int natm = m->natm;
     const int nth = s->nthreads > 1 ? s->nthreads : 1;
     (void)nth;
-    double *a_zcut = gdft_take((size_t)(natm > 0 ? natm : 1) * sizeof(double));
-    int *a_lmax = gdft_take_zeros((size_t)(natm > 0 ? natm : 1) * sizeof(int));
-    double *a_rh = gdft_take_zeros((size_t)(natm > 0 ? natm : 1) * 165u * sizeof(double));
+    const size_t natm_s = (size_t)(natm > 0 ? natm : 1);
+    double *a_zcut = gdft_take(natm_s * sizeof(double));
+    int *a_lmax = gdft_take_zeros(natm_s * sizeof(int));
+    double *a_rh = gdft_take_zeros(natm_s * 165u * sizeof(double));
     if (!a_zcut || !a_lmax || !a_rh)
         return gdft_arena_free(fm), -1;
     solv_atom_zcut(s, m, a_zcut);
@@ -1615,11 +2002,10 @@ static int solv_fock_packed(const struct gdft_solv *s, const gdft_mol *m, const 
     }
 #pragma omp parallel for num_threads(nth) schedule(static)
     for (int a = 0; a < natm; a++) {
-        if (a_lmax[a] == 0 || a_zcut[a] >= 1e299)
-            continue;
-        const int le = a_lmax[a] - 1;
-        const double *ra = m->env + m->atm[a * ATM_SLOTS + PTR_COORD];
-        solv_md_fock_atom_asym(s, le, ra[0], ra[1], ra[2], q_grp, a_rh + (size_t)a * 165u);
+        if (a_lmax[a] > 0) {
+            const double *ra = m->env + m->atm[a * ATM_SLOTS + PTR_COORD];
+            solv_md_fock_atom_asym(s, a_lmax[a] - 1, ra[0], ra[1], ra[2], q_grp, a_rh + (size_t)a * 165u);
+        }
     }
 #pragma omp parallel num_threads(nth)
     {
@@ -1673,12 +2059,14 @@ static int solv_fock_packed(const struct gdft_solv *s, const gdft_mol *m, const 
                     const double py = (aa * ra[1] + ab * rb[1]) * inv_z;
                     const double pz = (aa * ra[2] + ab * rb[2]) * inv_z;
                     const int at_a = ba[ATOM_OF], at_b = bb[ATOM_OF];
-                    if (at_a == at_b && z > a_zcut[at_a]) {
+                    if (at_a == at_b) {
                         const double sc = 0.5 * sqrt(M_PI / z);
                         const int nh = _SOLV_H_OFF[le + 1];
                         const double *restrict ar = a_rh + (size_t)at_a * 165u;
                         for (int h = 0; h < nh; h++)
                             rh[h] = sc * ar[h];
+                        if (z <= a_zcut[at_a])
+                            solv_md_fock_prim_sr(s, le, z, px, py, pz, q_grp, g_qmax, s->p_q[pair], rh);
                     } else {
                         solv_md_fock_prim(s, le, z, px, py, pz, q_grp, g_qmax, s->p_q[pair], rh);
                     }
@@ -2633,35 +3021,111 @@ struct gdft_solv *gdft_solv_open(const gdft_job *job, const gdft_mol *m) {
 
 /* apparent surface charges of a surface potential: -scl S^-1 v for the conductor, otherwise the symmetrized
  * K^-1 R v of the integral equation */
-static int respond_with(const struct gdft_solv *s, double scl, const double *volt, double *charges) {
+static int respond_tol(const struct gdft_solv *s, double scl, double tol, const double *volt, double *charges) {
     const int64_t np = s->np;
     if (s->cpcm) {
         for (int64_t p = 0; p < np; p++)
             charges[p] = -scl * volt[p];
-        return pcm_solve(s, 1, scl, 0, charges);
+        return pcm_solve_tol(s, 1, scl, 0, tol, charges);
     }
     double *back = s->back;
     memcpy(charges, volt, (size_t)np * sizeof(double));
     pcm_apply(s, 1, scl, 0, charges);
     memcpy(back, volt, (size_t)np * sizeof(double));
-    int status = pcm_solve(s, 1, scl, 0, charges);
-    status |= pcm_solve(s, 1, scl, 1, back);
+    int status = pcm_solve_tol(s, 1, scl, 0, tol, charges);
+    status |= pcm_solve_tol(s, 1, scl, 1, tol, back);
     pcm_apply(s, 1, scl, 1, back);
     for (int64_t p = 0; p < np; p++)
         charges[p] = 0.5 * (charges[p] + back[p]);
     return status ? -1 : 0;
 }
 
+static int respond_with(const struct gdft_solv *s, double scl, const double *volt, double *charges) {
+    return respond_tol(s, scl, _PCM_MF_TOL, volt, charges);
+}
+
 /* Evaluate the PCM/SMD surface potential, apparent surface charges, solvation energy, and Fock contribution. */
+static const int _SOLV_QSUB_MAX = 16;
+
+static int respond_subspace(struct gdft_solv *s, double scl, const double *volt, double *charges) {
+    const int64_t np = s->np;
+    if (!s->sub_v && np > 0) {
+        double *sv = malloc((size_t)_SOLV_QSUB_MAX * (size_t)np * sizeof(double));
+        double *sq = malloc((size_t)_SOLV_QSUB_MAX * (size_t)np * sizeof(double));
+        double *st = malloc((size_t)_SOLV_QSUB_MAX * sizeof(double));
+        if (sv && sq && st) {
+            s->sub_v = sv;
+            s->sub_q = sq;
+            s->sub_tol = st;
+            s->sub_cap = _SOLV_QSUB_MAX;
+            s->sub_n = 0;
+        } else {
+            free(sv);
+            free(sq);
+            free(st);
+        }
+    }
+    double vn2 = 0.0;
+    for (int64_t p = 0; p < np; p++) {
+        s->volt_work[p] = volt[p];
+        charges[p] = 0.0;
+        vn2 += volt[p] * volt[p];
+    }
+    const double vnorm = sqrt(vn2);
+    if (vnorm <= 1e-15)
+        return 0;
+    const int nsub = s->sub_v ? s->sub_n : 0;
+    for (int pass = 0; pass < 2 && nsub > 0; pass++) {
+        for (int j = 0; j < nsub; j++) {
+            const double *restrict uj = s->sub_v + (size_t)j * (size_t)np;
+            const double *restrict wj = s->sub_q + (size_t)j * (size_t)np;
+            double c = 0.0;
+            for (int64_t p = 0; p < np; p++)
+                c += uj[p] * s->volt_work[p];
+            if (c == 0.0 || fabs(c) * s->sub_tol[j] > 2.0 * _PCM_MF_TOL * vnorm)
+                continue;
+            for (int64_t p = 0; p < np; p++) {
+                s->volt_work[p] -= c * uj[p];
+                charges[p] += c * wj[p];
+            }
+        }
+    }
+    double rn2 = 0.0;
+    for (int64_t p = 0; p < np; p++)
+        rn2 += s->volt_work[p] * s->volt_work[p];
+    const double rnorm = sqrt(rn2);
+    if (rnorm <= 1e-13 * vnorm)
+        return 0;
+    double tol_eff = 0.25 * _PCM_MF_TOL * (vnorm / rnorm);
+    if (tol_eff < _PCM_MF_TOL) tol_eff = _PCM_MF_TOL;
+    if (tol_eff > 1e-2) tol_eff = 1e-2;
+    const int status = respond_tol(s, scl, tol_eff, s->volt_work, s->chg_f);
+    if (status)
+        return -1;
+    for (int64_t p = 0; p < np; p++)
+        charges[p] += s->chg_f[p];
+    if (s->sub_v && s->sub_n < s->sub_cap && tol_eff <= 1e-6 && rnorm > 1e-10 * vnorm) {
+        const double inv_r = 1.0 / rnorm;
+        double *restrict uj = s->sub_v + (size_t)s->sub_n * (size_t)np;
+        double *restrict wj = s->sub_q + (size_t)s->sub_n * (size_t)np;
+        for (int64_t p = 0; p < np; p++) {
+            uj[p] = s->volt_work[p] * inv_r;
+            wj[p] = s->chg_f[p] * inv_r;
+        }
+        s->sub_tol[s->sub_n] = tol_eff;
+        s->sub_n++;
+    }
+    return 0;
+}
+
 int gdft_solv_fock(struct gdft_solv *s, const gdft_mol *m, const double *dens, double *fock, double *energy) {
     GDFT_SPAN_FN("drv");
     if (s->is_dd)
         return dd_fock_core(s, m, dens, 1, s->eps, s->scl, fock, energy, 0);
-    const int64_t np = s->np;
+    const int64_t np = s->np, rows = s->rows;
     const int prev_thr = (s->bl->get_threads && s->bl->set_threads && s->nthreads > 1) ? s->bl->get_threads() : 0;
     if (prev_thr > 0 && s->bl->set_threads)
         s->bl->set_threads(s->nthreads);
-    const int64_t rows = s->rows;
     solv_pack_dens(s, dens, s->d_pack);
     int status = 0;
     if (s->has_prev) {
@@ -2679,7 +3143,7 @@ int gdft_solv_fock(struct gdft_solv *s, const gdft_mol *m, const double *dens, d
     for (int64_t p = 0; p < np; p++)
         s->volt[p] = s->vnuc[p] + s->v_elec_prev[p];
     if (!status)
-        status = respond_with(s, s->scl, s->volt, s->charges);
+        status = respond_subspace(s, s->scl, s->volt, s->charges);
     if (!status) {
         double sum = 0.0;
         for (int64_t p = 0; p < np; p++)
