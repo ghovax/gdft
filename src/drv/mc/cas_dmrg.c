@@ -8,6 +8,7 @@
 #include "gdft_linalg.h"
 #include "gdft_parallel.h"
 #include <math.h>
+#include <stdatomic.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -802,6 +803,179 @@ static int dmrg_two_site_davidson(const gdft_blas *bl, int dl, int dr, int ml, i
     return 0;
 }
 
+static int dmrg_extract_rdms(int ncas, int L, int nthr, const dmrg_mps *mps,
+    double *rdm1_out, double *rdm2_out) {
+    int max_d = 1;
+    for (int s = 0; s <= L; s++)
+        if (mps->bond_l[s] > max_d)
+            max_d = mps->bond_l[s];
+    if (rdm1_out) {
+        memset(rdm1_out, 0, (size_t)(ncas * ncas) * sizeof(double));
+        const gdft_mark rm = gdft_arena_mark();
+        double *cur = gdft_take((size_t)max_d * (size_t)max_d * sizeof(double));
+        double *nxt = gdft_take((size_t)max_d * (size_t)max_d * sizeof(double));
+        if (!cur || !nxt) {
+            gdft_arena_free(rm);
+            return -1;
+        }
+        for (int sp = 0; sp < 2; sp++) {
+            for (int p = 0; p < ncas; p++) {
+                const int sp_p = 2 * p + sp;
+                for (int q = p; q < ncas; q++) {
+                    const int sp_q = 2 * q + sp;
+                    cur[0] = 1.0;
+                    int dcur = 1;
+                    for (int s = 0; s < L; s++) {
+                        const int dl = mps->bond_l[s], dr = mps->bond_l[s + 1];
+                        memset(nxt, 0, (size_t)(dr * dr) * sizeof(double));
+                        double op[4] = { 1, 0, 0, 1 };
+                        if (sp_p == sp_q && s == sp_p) {
+                            op[0] = 0; op[3] = 1;
+                        } else if (s == sp_p) {
+                            op[0] = 0; op[2] = 1; op[3] = 0;
+                        } else if (s == sp_q) {
+                            op[0] = 0; op[1] = 1; op[3] = 0;
+                        } else if (s > sp_p && s < sp_q) {
+                            op[0] = 1; op[3] = -1;
+                        }
+                        for (int ab = 0; ab < dl; ab++)
+                            for (int ak = 0; ak < dl; ak++) {
+                                const double cv = cur[ab * dcur + ak];
+                                if (fabs(cv) < 1e-16)
+                                    continue;
+                                for (int sb = 0; sb < 2; sb++)
+                                    for (int sk = 0; sk < 2; sk++) {
+                                        const double ov = op[sb * 2 + sk];
+                                        if (fabs(ov) < 1e-16)
+                                            continue;
+                                        const double *ab_r = mps->A[s] + ((size_t)ab * 2 + sb) * dr;
+                                        const double *ak_r = mps->A[s] + ((size_t)ak * 2 + sk) * dr;
+                                        const double wgt = cv * ov;
+                                        for (int bb = 0; bb < dr; bb++) {
+                                            const double wb = wgt * ab_r[bb];
+                                            if (fabs(wb) < 1e-18)
+                                                continue;
+                                            for (int bk = 0; bk < dr; bk++)
+                                                nxt[bb * dr + bk] += wb * ak_r[bk];
+                                        }
+                                    }
+                            }
+                        double *swp = cur; cur = nxt; nxt = swp;
+                        dcur = dr;
+                    }
+                    rdm1_out[p * ncas + q] += cur[0];
+                    if (p != q)
+                        rdm1_out[q * ncas + p] += cur[0];
+                }
+            }
+        }
+        gdft_arena_free(rm);
+    }
+    if (rdm2_out) {
+        const size_t n4 = (size_t)ncas * (size_t)ncas * (size_t)ncas * (size_t)ncas;
+        memset(rdm2_out, 0, n4 * sizeof(double));
+        (void)nthr;
+        const int64_t npq = (int64_t)ncas * (int64_t)ncas;
+        _Atomic int oom = 0;
+#ifdef _OPENMP
+#pragma omp parallel for schedule(dynamic, 1) num_threads(nthr)
+#endif
+        for (int64_t pq = 0; pq < npq; pq++) {
+            const int p = (int)(pq / ncas), q = (int)(pq % ncas);
+            const gdft_mark tm = gdft_arena_mark();
+            double *ops = gdft_take((size_t)(L * 4) * sizeof(double));
+            double *buf0 = gdft_take((size_t)(max_d * max_d) * sizeof(double));
+            double *buf1 = gdft_take((size_t)(max_d * max_d) * sizeof(double));
+            if (!ops || !buf0 || !buf1) {
+                atomic_store_explicit(&oom, 1, memory_order_relaxed);
+                gdft_arena_free(tm);
+                continue;
+            }
+            for (int r = 0; r < ncas; r++) {
+                for (int s_orb = 0; s_orb < ncas; s_orb++) {
+                    double val = 0.0;
+                    for (int sp1 = 0; sp1 < 2; sp1++) {
+                        for (int sp2 = 0; sp2 < 2; sp2++) {
+                            const int i0 = 2 * p + sp1, i1 = 2 * r + sp2, i2 = 2 * s_orb + sp2, i3 = 2 * q + sp1;
+                            const int idx[4] = { i0, i1, i2, i3 };
+                            const int typ[4] = { 1, 1, 0, 0 };
+                            for (int k = 0; k < L; k++) {
+                                ops[k * 4 + 0] = 1.0; ops[k * 4 + 1] = 0.0;
+                                ops[k * 4 + 2] = 0.0; ops[k * 4 + 3] = 1.0;
+                            }
+                            for (int op_k = 0; op_k < 4; op_k++) {
+                                const int site = idx[op_k];
+                                for (int k = 0; k < site; k++) {
+                                    ops[k * 4 + 1] = -ops[k * 4 + 1];
+                                    ops[k * 4 + 3] = -ops[k * 4 + 3];
+                                }
+                                double m00 = ops[site * 4 + 0], m01 = ops[site * 4 + 1];
+                                double m10 = ops[site * 4 + 2], m11 = ops[site * 4 + 3];
+                                if (typ[op_k] == 1) {
+                                    ops[site * 4 + 0] = m01; ops[site * 4 + 1] = 0.0;
+                                    ops[site * 4 + 2] = m11; ops[site * 4 + 3] = 0.0;
+                                } else {
+                                    ops[site * 4 + 0] = 0.0; ops[site * 4 + 1] = m00;
+                                    ops[site * 4 + 2] = 0.0; ops[site * 4 + 3] = m10;
+                                }
+                            }
+                            int zero_op = 0;
+                            for (int k = 0; k < L; k++) {
+                                if (fabs(ops[k * 4 + 0]) + fabs(ops[k * 4 + 1]) + fabs(ops[k * 4 + 2]) + fabs(ops[k * 4 + 3]) < 1e-18) {
+                                    zero_op = 1;
+                                    break;
+                                }
+                            }
+                            if (zero_op)
+                                continue;
+                            double *cur = buf0, *nxt = buf1;
+                            cur[0] = 1.0;
+                            int dcur = 1;
+                            for (int k = 0; k < L; k++) {
+                                const int dl = mps->bond_l[k], dr = mps->bond_l[k + 1];
+                                memset(nxt, 0, (size_t)(dr * dr) * sizeof(double));
+                                const double *ok = ops + k * 4;
+                                for (int ab = 0; ab < dl; ab++) {
+                                    for (int ak = 0; ak < dl; ak++) {
+                                        const double cv = cur[ab * dcur + ak];
+                                        if (fabs(cv) < 1e-16)
+                                            continue;
+                                        for (int sb = 0; sb < 2; sb++) {
+                                            for (int sk = 0; sk < 2; sk++) {
+                                                const double ov = ok[sb * 2 + sk];
+                                                if (fabs(ov) < 1e-16)
+                                                    continue;
+                                                const double *ab_r = mps->A[k] + ((size_t)ab * 2 + sb) * dr;
+                                                const double *ak_r = mps->A[k] + ((size_t)ak * 2 + sk) * dr;
+                                                const double wgt = cv * ov;
+                                                for (int bb = 0; bb < dr; bb++) {
+                                                    const double wb = wgt * ab_r[bb];
+                                                    if (fabs(wb) < 1e-18)
+                                                        continue;
+                                                    for (int bk = 0; bk < dr; bk++)
+                                                        nxt[bb * dr + bk] += wb * ak_r[bk];
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                double *swp = cur; cur = nxt; nxt = swp;
+                                dcur = dr;
+                            }
+                            val += cur[0];
+                        }
+                    }
+                    rdm2_out[(((size_t)p * (size_t)ncas + (size_t)q) * (size_t)ncas + (size_t)r) * (size_t)ncas + (size_t)s_orb] = val;
+                }
+            }
+            gdft_arena_free(tm);
+        }
+        if (atomic_load_explicit(&oom, memory_order_relaxed))
+            return -1;
+    }
+    return 0;
+}
+
 int gdft_dmrg_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m,
     const gdft_dmrg_opts *opts, gdft_dmrg_res *res, double *rdm1_out, double *rdm2_out) {
     GDFT_SPAN_FN("mc");
@@ -828,7 +1002,7 @@ int gdft_dmrg_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m,
     double *h1 = gdft_take((size_t)(ncas * ncas) * sizeof(double));
     double *g2 = gdft_take((size_t)(ncas * ncas * ncas * ncas) * sizeof(double));
     double e_core = 0.0;
-    if (dmrg_extract_active_ints(w, job, m, ncore, ncas, &e_core, h1, g2) != 0) {
+    if (!h1 || !g2 || dmrg_extract_active_ints(w, job, m, ncore, ncas, &e_core, h1, g2) != 0) {
         gdft_arena_free(mark);
         return -1;
     }
@@ -841,25 +1015,41 @@ int gdft_dmrg_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m,
         return -1;
     }
 
-    /* Initialize MPS seeded with HF product state + small deterministic perturbation, then right-canonicalize */
+    /* Pre-allocate MPS tensors and L/R environments once in the arena sized to per-bond capacities */
     dmrg_mps mps;
     mps.nsite = L;
-    mps.bond_l = calloc((size_t)(L + 1), sizeof(int));
-    mps.A = calloc((size_t)L, sizeof(double *));
+    int *d_cap = gdft_take((size_t)(L + 1) * sizeof(int));
+    mps.bond_l = gdft_take_zeros((size_t)(L + 1) * sizeof(int));
+    mps.A = gdft_take_zeros((size_t)L * sizeof(double *));
+    double **L_env = gdft_take_zeros((size_t)(L + 1) * sizeof(double *));
+    double **R_env = gdft_take_zeros((size_t)(L + 1) * sizeof(double *));
+    if (!d_cap || !mps.bond_l || !mps.A || !L_env || !R_env) {
+        dmrg_mpo_free(&mpo);
+        gdft_arena_free(mark);
+        return -1;
+    }
+    d_cap[0] = 1;
+    d_cap[L] = 1;
     mps.bond_l[0] = 1;
     mps.bond_l[L] = 1;
     for (int i = 1; i < L; i++) {
-        int d_lim = 1 << ((i < L - i) ? i : (L - i));
-        if (d_lim > 4)
-            d_lim = 4;
-        if (d_lim > max_bond)
-            d_lim = max_bond;
-        mps.bond_l[i] = d_lim;
+        const int dist = (i < L - i) ? i : (L - i);
+        int cap = (dist < 30) ? (1 << dist) : max_bond;
+        if (cap > max_bond)
+            cap = max_bond;
+        d_cap[i] = cap;
+        mps.bond_l[i] = (cap > 4) ? 4 : cap;
     }
     uint64_t rng = 0x123456789abcdef0ULL;
     for (int i = 0; i < L; i++) {
+        const size_t cap_a = (size_t)d_cap[i] * 2u * (size_t)d_cap[i + 1];
+        mps.A[i] = gdft_take_zeros(cap_a * sizeof(double));
+        if (!mps.A[i]) {
+            dmrg_mpo_free(&mpo);
+            gdft_arena_free(mark);
+            return -1;
+        }
         const int dl = mps.bond_l[i], dr = mps.bond_l[i + 1];
-        mps.A[i] = calloc((size_t)(dl * 2 * dr), sizeof(double));
         const int occ_hf = ((i % 2 == 0) ? (i / 2 < n_a) : (i / 2 < n_b)) ? 1 : 0;
         mps.A[i][occ_hf * dr] = 1.0;
         for (int e = 0; e < dl * 2 * dr; e++) {
@@ -868,44 +1058,50 @@ int gdft_dmrg_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m,
             mps.A[i][e] += 1e-2 * u;
         }
     }
+    for (int i = 0; i <= L; i++) {
+        const size_t cap_env = (size_t)d_cap[i] * (size_t)mpo.m_dim[i] * (size_t)d_cap[i];
+        L_env[i] = gdft_take(cap_env * sizeof(double));
+        R_env[i] = gdft_take(cap_env * sizeof(double));
+        if (!L_env[i] || !R_env[i]) {
+            dmrg_mpo_free(&mpo);
+            gdft_arena_free(mark);
+            return -1;
+        }
+    }
 
     /* Right-canonicalize initial MPS from site L-1 down to 1 */
     for (int i = L - 1; i >= 1; i--) {
         const int dl = mps.bond_l[i], dr = mps.bond_l[i + 1];
         const int kmin = (dl < 2 * dr) ? dl : 2 * dr;
+        const int dprev = mps.bond_l[i - 1];
         const gdft_mark sm = gdft_arena_mark();
         double *U = gdft_take((size_t)(dl * kmin) * sizeof(double));
         double *S = gdft_take((size_t)kmin * sizeof(double));
         double *Vt = gdft_take((size_t)(kmin * 2 * dr) * sizeof(double));
-        dmrg_svd(bl, dl, 2 * dr, mps.A[i], U, S, Vt);
-        const int dprev = mps.bond_l[i - 1];
         double *US = gdft_take((size_t)(dl * kmin) * sizeof(double));
+        double *Aprev = gdft_take((size_t)(dprev * 2 * kmin) * sizeof(double));
+        if (!U || !S || !Vt || !US || !Aprev) {
+            gdft_arena_free(sm);
+            dmrg_mpo_free(&mpo);
+            gdft_arena_free(mark);
+            return -1;
+        }
+        dmrg_svd(bl, dl, 2 * dr, mps.A[i], U, S, Vt);
         for (int r = 0; r < dl; r++)
             for (int c = 0; c < kmin; c++)
                 US[r * kmin + c] = U[r * kmin + c] * S[c];
-        double *Aprev = malloc((size_t)(dprev * 2 * kmin) * sizeof(double));
         bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, dprev * 2, kmin, dl, 1.0, mps.A[i - 1], dl, US, kmin, 0.0, Aprev, kmin);
-        free(mps.A[i - 1]);
-        mps.A[i - 1] = Aprev;
-        double *Ai = malloc((size_t)(kmin * 2 * dr) * sizeof(double));
-        memcpy(Ai, Vt, (size_t)(kmin * 2 * dr) * sizeof(double));
-        free(mps.A[i]);
-        mps.A[i] = Ai;
+        memcpy(mps.A[i - 1], Aprev, (size_t)(dprev * 2 * kmin) * sizeof(double));
+        memcpy(mps.A[i], Vt, (size_t)(kmin * 2 * dr) * sizeof(double));
         mps.bond_l[i] = kmin;
         gdft_arena_free(sm);
     }
 
-    /* Allocate left and right environments L_env[0..L], R_env[0..L] */
-    double **L_env = calloc((size_t)(L + 1), sizeof(double *));
-    double **R_env = calloc((size_t)(L + 1), sizeof(double *));
-    L_env[0] = malloc(sizeof(double));
     L_env[0][0] = 1.0;
-    R_env[L] = malloc(sizeof(double));
     R_env[L][0] = 1.0;
     for (int i = L - 1; i >= 1; i--) {
         const int dl = mps.bond_l[i], dr = mps.bond_l[i + 1];
         const int ml = mpo.m_dim[i], mr = mpo.m_dim[i + 1];
-        R_env[i] = malloc((size_t)(dl * ml * dl) * sizeof(double));
         dmrg_update_right_env(bl, dl, dr, ml, mr, R_env[i + 1], mps.A[i], mpo.W[i], R_env[i]);
     }
 
@@ -917,17 +1113,22 @@ int gdft_dmrg_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m,
         for (int i = 0; i < L - 1; i++) {
             const int dl = mps.bond_l[i], dm = mps.bond_l[i + 1], dr = mps.bond_l[i + 2];
             const int ml = mpo.m_dim[i], mm = mpo.m_dim[i + 1], mr = mpo.m_dim[i + 2];
-            const gdft_mark sm = gdft_arena_mark();
-            double *theta = gdft_take((size_t)(dl * 4 * dr) * sizeof(double));
-            bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, dl * 2, 2 * dr, dm, 1.0, mps.A[i], dm, mps.A[i + 1], 2 * dr, 0.0,
-                theta, 2 * dr);
-            dmrg_two_site_davidson(bl, dl, dr, ml, mm, mr, L_env[i], mpo.W[i], mpo.W[i + 1], R_env[i + 2], theta, &e_act);
-
             const int rows = dl * 2, cols = 2 * dr;
             const int kmin = (rows < cols) ? rows : cols;
+            const gdft_mark sm = gdft_arena_mark();
+            double *theta = gdft_take((size_t)(dl * 4 * dr) * sizeof(double));
             double *U = gdft_take((size_t)(rows * kmin) * sizeof(double));
             double *S = gdft_take((size_t)kmin * sizeof(double));
             double *Vt = gdft_take((size_t)(kmin * cols) * sizeof(double));
+            if (!theta || !U || !S || !Vt) {
+                gdft_arena_free(sm);
+                dmrg_mpo_free(&mpo);
+                gdft_arena_free(mark);
+                return -1;
+            }
+            bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, rows, cols, dm, 1.0, mps.A[i], dm, mps.A[i + 1], cols, 0.0,
+                theta, cols);
+            dmrg_two_site_davidson(bl, dl, dr, ml, mm, mr, L_env[i], mpo.W[i], mpo.W[i + 1], R_env[i + 2], theta, &e_act);
             dmrg_svd(bl, rows, cols, theta, U, S, Vt);
             int dnew = 0;
             for (int c = 0; c < kmin && dnew < max_bond; c++)
@@ -939,21 +1140,13 @@ int gdft_dmrg_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m,
             if (terr > max_trunc)
                 max_trunc = terr;
 
-            free(mps.A[i]);
-            mps.A[i] = malloc((size_t)(rows * dnew) * sizeof(double));
             for (int r = 0; r < rows; r++)
                 for (int c = 0; c < dnew; c++)
                     mps.A[i][r * dnew + c] = U[r * kmin + c];
-
-            free(mps.A[i + 1]);
-            mps.A[i + 1] = malloc((size_t)(dnew * cols) * sizeof(double));
             for (int c = 0; c < dnew; c++)
                 for (int j = 0; j < cols; j++)
                     mps.A[i + 1][c * cols + j] = S[c] * Vt[c * cols + j];
             mps.bond_l[i + 1] = dnew;
-
-            free(L_env[i + 1]);
-            L_env[i + 1] = malloc((size_t)(dnew * mm * dnew) * sizeof(double));
             dmrg_update_left_env(bl, dl, dnew, ml, mm, L_env[i], mps.A[i], mpo.W[i], L_env[i + 1]);
             gdft_arena_free(sm);
         }
@@ -962,17 +1155,22 @@ int gdft_dmrg_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m,
         for (int i = L - 2; i >= 0; i--) {
             const int dl = mps.bond_l[i], dm = mps.bond_l[i + 1], dr = mps.bond_l[i + 2];
             const int ml = mpo.m_dim[i], mm = mpo.m_dim[i + 1], mr = mpo.m_dim[i + 2];
-            const gdft_mark sm = gdft_arena_mark();
-            double *theta = gdft_take((size_t)(dl * 4 * dr) * sizeof(double));
-            bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, dl * 2, 2 * dr, dm, 1.0, mps.A[i], dm, mps.A[i + 1], 2 * dr, 0.0,
-                theta, 2 * dr);
-            dmrg_two_site_davidson(bl, dl, dr, ml, mm, mr, L_env[i], mpo.W[i], mpo.W[i + 1], R_env[i + 2], theta, &e_act);
-
             const int rows = dl * 2, cols = 2 * dr;
             const int kmin = (rows < cols) ? rows : cols;
+            const gdft_mark sm = gdft_arena_mark();
+            double *theta = gdft_take((size_t)(dl * 4 * dr) * sizeof(double));
             double *U = gdft_take((size_t)(rows * kmin) * sizeof(double));
             double *S = gdft_take((size_t)kmin * sizeof(double));
             double *Vt = gdft_take((size_t)(kmin * cols) * sizeof(double));
+            if (!theta || !U || !S || !Vt) {
+                gdft_arena_free(sm);
+                dmrg_mpo_free(&mpo);
+                gdft_arena_free(mark);
+                return -1;
+            }
+            bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, rows, cols, dm, 1.0, mps.A[i], dm, mps.A[i + 1], cols, 0.0,
+                theta, cols);
+            dmrg_two_site_davidson(bl, dl, dr, ml, mm, mr, L_env[i], mpo.W[i], mpo.W[i + 1], R_env[i + 2], theta, &e_act);
             dmrg_svd(bl, rows, cols, theta, U, S, Vt);
             int dnew = 0;
             for (int c = 0; c < kmin && dnew < max_bond; c++)
@@ -984,19 +1182,11 @@ int gdft_dmrg_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m,
             if (terr > max_trunc)
                 max_trunc = terr;
 
-            free(mps.A[i]);
-            mps.A[i] = malloc((size_t)(rows * dnew) * sizeof(double));
             for (int r = 0; r < rows; r++)
                 for (int c = 0; c < dnew; c++)
                     mps.A[i][r * dnew + c] = U[r * kmin + c] * S[c];
-
-            free(mps.A[i + 1]);
-            mps.A[i + 1] = malloc((size_t)(dnew * cols) * sizeof(double));
             memcpy(mps.A[i + 1], Vt, (size_t)(dnew * cols) * sizeof(double));
             mps.bond_l[i + 1] = dnew;
-
-            free(R_env[i + 1]);
-            R_env[i + 1] = malloc((size_t)(dnew * mm * dnew) * sizeof(double));
             dmrg_update_right_env(bl, dnew, dr, mm, mr, R_env[i + 2], mps.A[i + 1], mpo.W[i + 1], R_env[i + 1]);
             gdft_arena_free(sm);
         }
@@ -1006,177 +1196,14 @@ int gdft_dmrg_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m,
         prev_e = e_act;
     }
 
-    /* Optional 1-RDM extraction <Psi| E_{pq} |Psi> directly from converged MPS */
-    if (rdm1_out) {
-        memset(rdm1_out, 0, (size_t)(ncas * ncas) * sizeof(double));
-        const gdft_mark rm = gdft_arena_mark();
-        for (int sp = 0; sp < 2; sp++) {
-            for (int p = 0; p < ncas; p++) {
-                const int sp_p = 2 * p + sp;
-                for (int q = p; q < ncas; q++) {
-                    const int sp_q = 2 * q + sp;
-                    /* Contract <Psi| a_{sp_p}^\dagger Z ... Z a_{sp_q} |Psi> from left to right */
-                    double *cur = gdft_take((size_t)1 * sizeof(double));
-                    cur[0] = 1.0;
-                    int dcur = 1;
-                    for (int s = 0; s < L; s++) {
-                        const int dl = mps.bond_l[s], dr = mps.bond_l[s + 1];
-                        double *nxt = gdft_take_zeros((size_t)(dr * dr) * sizeof(double));
-                        double op[4] = { 1, 0, 0, 1 };
-                        if (sp_p == sp_q && s == sp_p) {
-                            op[0] = 0; op[3] = 1; /* N */
-                        } else if (s == sp_p) {
-                            op[0] = 0; op[2] = 1; op[3] = 0; /* C */
-                        } else if (s == sp_q) {
-                            op[0] = 0; op[1] = 1; op[3] = 0; /* A */
-                        } else if (s > sp_p && s < sp_q) {
-                            op[0] = 1; op[3] = -1; /* Z */
-                        }
-                        for (int ab = 0; ab < dl; ab++)
-                            for (int ak = 0; ak < dl; ak++) {
-                                const double cv = cur[ab * dcur + ak];
-                                if (fabs(cv) < 1e-16)
-                                    continue;
-                                for (int sb = 0; sb < 2; sb++)
-                                    for (int sk = 0; sk < 2; sk++) {
-                                        const double ov = op[sb * 2 + sk];
-                                        if (fabs(ov) < 1e-16)
-                                            continue;
-                                        const double *ab_r = mps.A[s] + ((size_t)ab * 2 + sb) * dr;
-                                        const double *ak_r = mps.A[s] + ((size_t)ak * 2 + sk) * dr;
-                                        for (int rb = 0; rb < dr; rb++)
-                                            for (int rk = 0; rk < dr; rk++)
-                                                nxt[rb * dr + rk] += cv * ov * ab_r[rb] * ak_r[rk];
-                                    }
-                            }
-                        cur = nxt;
-                        dcur = dr;
-                    }
-                    rdm1_out[p * ncas + q] += cur[0];
-                    if (p != q)
-                        rdm1_out[q * ncas + p] += cur[0];
-                }
-            }
-        }
-        gdft_arena_free(rm);
-    }
-    /* Exact spin-summed 2-RDM Gamma_{pqrs} = sum_{s,t} <Psi| a_{ps}^+ a_{rt}^+ a_{st} a_{qs} |Psi> from converged MPS. */
-    if (rdm2_out) {
-        const size_t n4 = (size_t)ncas * (size_t)ncas * (size_t)ncas * (size_t)ncas;
-        memset(rdm2_out, 0, n4 * sizeof(double));
-        int max_d = 1;
-        for (int s = 0; s <= L; s++)
-            if (mps.bond_l[s] > max_d)
-                max_d = mps.bond_l[s];
-        const int nthr = job->nthreads > 0 ? job->nthreads : 1;
-        (void)nthr;
-        const int64_t npq = (int64_t)ncas * (int64_t)ncas;
-#ifdef _OPENMP
-#pragma omp parallel for schedule(dynamic, 1) num_threads(nthr)
-#endif
-        for (int64_t pq = 0; pq < npq; pq++) {
-            const int p = (int)(pq / ncas), q = (int)(pq % ncas);
-            const gdft_mark tm = gdft_arena_mark();
-            double *ops = gdft_take((size_t)(L * 4) * sizeof(double));
-            double *buf0 = gdft_take((size_t)(max_d * max_d) * sizeof(double));
-            double *buf1 = gdft_take((size_t)(max_d * max_d) * sizeof(double));
-            for (int r = 0; r < ncas; r++) {
-                for (int s_orb = 0; s_orb < ncas; s_orb++) {
-                    double val = 0.0;
-                    for (int sp = 0; sp < 2; sp++) {
-                        const int s1 = 2 * p + sp, s4 = 2 * q + sp;
-                        for (int st = 0; st < 2; st++) {
-                            const int s2 = 2 * r + st, s3 = 2 * s_orb + st;
-                            /* a_{s1}^+ a_{s2}^+ a_{s3} a_{s4} = 0 if s1 == s2 or s3 == s4 */
-                            if (s1 == s2 || s3 == s4)
-                                continue;
-                            for (int k = 0; k < L; k++) {
-                                ops[k * 4 + 0] = 1.0; ops[k * 4 + 1] = 0.0;
-                                ops[k * 4 + 2] = 0.0; ops[k * 4 + 3] = 1.0;
-                            }
-                            const int sites[4] = { s1, s2, s3, s4 };
-                            const int is_cre[4] = { 1, 1, 0, 0 };
-                            for (int f = 0; f < 4; f++) {
-                                const int sk_site = sites[f];
-                                for (int k = 0; k < sk_site; k++) {
-                                    /* Multiply right by Z = diag(1, -1) */
-                                    ops[k * 4 + 1] = -ops[k * 4 + 1];
-                                    ops[k * 4 + 3] = -ops[k * 4 + 3];
-                                }
-                                double *m2 = ops + sk_site * 4;
-                                const double a00 = m2[0], a01 = m2[1], a10 = m2[2], a11 = m2[3];
-                                if (is_cre[f]) {
-                                    /* Multiply right by C = [[0,0],[1,0]] */
-                                    m2[0] = a01; m2[1] = 0.0;
-                                    m2[2] = a11; m2[3] = 0.0;
-                                } else {
-                                    /* Multiply right by A = [[0,1],[0,0]] */
-                                    m2[0] = 0.0; m2[1] = a00;
-                                    m2[2] = 0.0; m2[3] = a10;
-                                }
-                            }
-                            int zero_op = 0;
-                            for (int k = 0; k < L; k++) {
-                                const double *m2 = ops + k * 4;
-                                if (m2[0] == 0.0 && m2[1] == 0.0 && m2[2] == 0.0 && m2[3] == 0.0) {
-                                    zero_op = 1;
-                                    break;
-                                }
-                            }
-                            if (zero_op)
-                                continue;
-                            double *cur = buf0, *nxt = buf1;
-                            cur[0] = 1.0;
-                            int dcur = 1;
-                            for (int k = 0; k < L; k++) {
-                                const int dl = mps.bond_l[k], dr = mps.bond_l[k + 1];
-                                const double *op = ops + k * 4;
-                                memset(nxt, 0, (size_t)(dr * dr) * sizeof(double));
-                                for (int ab = 0; ab < dl; ab++) {
-                                    for (int ak = 0; ak < dl; ak++) {
-                                        const double cv = cur[ab * dcur + ak];
-                                        if (fabs(cv) < 1e-16)
-                                            continue;
-                                        for (int sb = 0; sb < 2; sb++) {
-                                            for (int sk = 0; sk < 2; sk++) {
-                                                const double ov = op[sb * 2 + sk];
-                                                if (fabs(ov) < 1e-16)
-                                                    continue;
-                                                const double *ab_r = mps.A[k] + ((size_t)ab * 2 + sb) * dr;
-                                                const double *ak_r = mps.A[k] + ((size_t)ak * 2 + sk) * dr;
-                                                for (int rb = 0; rb < dr; rb++) {
-                                                    const double f0 = cv * ov * ab_r[rb];
-                                                    double *dst = nxt + rb * dr;
-                                                    for (int rk = 0; rk < dr; rk++)
-                                                        dst[rk] += f0 * ak_r[rk];
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                                double *swp = cur; cur = nxt; nxt = swp;
-                                dcur = dr;
-                            }
-                            val += cur[0];
-                        }
-                    }
-                    rdm2_out[(((size_t)p * (size_t)ncas + (size_t)q) * (size_t)ncas + (size_t)r) * (size_t)ncas + (size_t)s_orb] = val;
-                }
-            }
-            gdft_arena_free(tm);
-        }
+    const int nthr = job->nthreads > 0 ? job->nthreads : 1;
+    if ((rdm1_out || rdm2_out) && dmrg_extract_rdms(ncas, L, nthr, &mps, rdm1_out, rdm2_out) != 0) {
+        dmrg_mpo_free(&mpo);
+        gdft_arena_free(mark);
+        return -1;
     }
 
-    for (int i = 0; i <= L; i++) {
-        free(L_env[i]);
-        free(R_env[i]);
-    }
-    free(L_env), free(R_env);
-    for (int i = 0; i < L; i++)
-        free(mps.A[i]);
-    free(mps.A), free(mps.bond_l);
     dmrg_mpo_free(&mpo);
-
     res->e_dmrg = e_act;
     res->e_tot = e_core + e_act;
     res->max_trunc_err = max_trunc;

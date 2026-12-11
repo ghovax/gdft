@@ -290,41 +290,93 @@ static int shci_extract_active_ints(const gdft_wfn *w, const gdft_job *job, cons
 
 typedef struct {
     int64_t ndet;
-    const shci_det *dets;
-    int norb;
-    const double *h1;
-    const double *g2;
     const double *diag;
+    const int64_t *row_ptr;
+    const int64_t *row_end;
+    const int32_t *col_idx;
+    const double *val;
     int nth;
 } shci_mv_ctx;
+
+static int shci_build_csr(int64_t ndet, const shci_det *dets, int norb,
+    const double *h1, const double *g2, int nth, double *diag, shci_mv_ctx *mv) {
+    (void)nth;
+    int64_t *row_ptr = gdft_take((size_t)(ndet + 1) * sizeof(int64_t));
+    int64_t *row_end = gdft_take((size_t)ndet * sizeof(int64_t));
+    if (!row_ptr || !row_end)
+        return -1;
+#ifdef _OPENMP
+#pragma omp parallel for schedule(dynamic, 4) num_threads(nth)
+#endif
+    for (int64_t i = 0; i < ndet; i++) {
+        const uint64_t ia = dets[i].a, ib = dets[i].b;
+        diag[i] = shci_h_elem(ia, ib, ia, ib, norb, h1, g2);
+        int64_t cnt = 0;
+        for (int64_t j = 0; j < ndet; j++) {
+            if (i != j && popcnt64(ia ^ dets[j].a) + popcnt64(ib ^ dets[j].b) <= 4)
+                cnt++;
+        }
+        row_end[i] = cnt;
+    }
+    row_ptr[0] = 0;
+    for (int64_t i = 0; i < ndet; i++)
+        row_ptr[i + 1] = row_ptr[i] + row_end[i];
+    const int64_t cap = row_ptr[ndet];
+    const size_t nalloc = (cap > 0) ? (size_t)cap : 1u;
+    int32_t *col_idx = gdft_take(nalloc * sizeof(int32_t));
+    double *val = gdft_take(nalloc * sizeof(double));
+    if (!col_idx || !val)
+        return -1;
+#ifdef _OPENMP
+#pragma omp parallel for schedule(dynamic, 4) num_threads(nth)
+#endif
+    for (int64_t i = 0; i < ndet; i++) {
+        const uint64_t ia = dets[i].a, ib = dets[i].b;
+        int64_t p = row_ptr[i];
+        for (int64_t j = 0; j < ndet; j++) {
+            if (i == j || popcnt64(ia ^ dets[j].a) + popcnt64(ib ^ dets[j].b) > 4)
+                continue;
+            const double hij = shci_h_elem(ia, ib, dets[j].a, dets[j].b, norb, h1, g2);
+            if (fabs(hij) > 1e-15) {
+                col_idx[p] = (int32_t)j;
+                val[p] = hij;
+                p++;
+            }
+        }
+        row_end[i] = p;
+    }
+    mv->ndet = ndet;
+    mv->diag = diag;
+    mv->row_ptr = row_ptr;
+    mv->row_end = row_end;
+    mv->col_idx = col_idx;
+    mv->val = val;
+    mv->nth = nth;
+    return 0;
+}
 
 static int shci_matvec(void *vctx, int64_t nvec, const double *x, double *ax) {
     const shci_mv_ctx *c = (const shci_mv_ctx *)vctx;
     const int64_t ndet = c->ndet;
-    const shci_det *dets = c->dets;
-    const int norb = c->norb;
-    const double *h1 = c->h1;
-    const double *g2 = c->g2;
-    const double *diag = c->diag;
+    const double *restrict diag = c->diag;
+    const int64_t *restrict row_ptr = c->row_ptr;
+    const int64_t *restrict row_end = c->row_end;
+    const int32_t *restrict col_idx = c->col_idx;
+    const double *restrict val = c->val;
     const int nth = c->nth;
     (void)nth;
-    for (int64_t k = 0; k < nvec; k++) {
-        const double *bk = x + (size_t)k * (size_t)ndet;
-        double *sk = ax + (size_t)k * (size_t)ndet;
 #ifdef _OPENMP
-#pragma omp parallel for schedule(dynamic, 4) num_threads(nth)
+#pragma omp parallel for schedule(dynamic, 16) num_threads(nth)
 #endif
-        for (int64_t i = 0; i < ndet; i++) {
-            double acc = diag[i] * bk[i];
-            const uint64_t ia = dets[i].a, ib = dets[i].b;
-            for (int64_t j = 0; j < ndet; j++) {
-                if (i == j || fabs(bk[j]) < 1e-14)
-                    continue;
-                if (popcnt64(ia ^ dets[j].a) + popcnt64(ib ^ dets[j].b) > 4)
-                    continue;
-                acc += shci_h_elem(ia, ib, dets[j].a, dets[j].b, norb, h1, g2) * bk[j];
-            }
-            sk[i] = acc;
+    for (int64_t i = 0; i < ndet; i++) {
+        const int64_t p0 = row_ptr[i], p1 = row_end[i];
+        const double di = diag[i];
+        for (int64_t k = 0; k < nvec; k++) {
+            const double *restrict bk = x + (size_t)k * (size_t)ndet;
+            double acc = di * bk[i];
+            for (int64_t p = p0; p < p1; p++)
+                acc += val[p] * bk[col_idx[p]];
+            ax[(size_t)k * (size_t)ndet + i] = acc;
         }
     }
     return 0;
@@ -342,20 +394,17 @@ static int shci_davidson(const gdft_blas *bl, int64_t ndet, const shci_det *dets
     }
     const gdft_mark mark = gdft_arena_mark();
     double *diag = gdft_take((size_t)ndet * sizeof(double));
-    if (!diag) {
+    shci_mv_ctx mv = { 0 };
+    if (!diag || shci_build_csr(ndet, dets, norb, h1, g2, nth, diag, &mv) != 0) {
         gdft_arena_free(mark);
         return -1;
     }
-    for (int64_t i = 0; i < ndet; i++)
-        diag[i] = shci_h_elem(dets[i].a, dets[i].b, dets[i].a, dets[i].b, norb, h1, g2);
 
     double nrm0 = 0.0;
     for (int64_t i = 0; i < ndet; i++)
         nrm0 += evec_out[i] * evec_out[i];
     const double *init_vecs = (nrm0 > 1e-12) ? evec_out : NULL;
     const int64_t ninit = (nrm0 > 1e-12) ? 1 : 0;
-
-    shci_mv_ctx mv = { ndet, dets, norb, h1, g2, diag, nth };
     gdft_dav_cfg cfg = {
         .nroots = 1,
         .ntrack = 1,

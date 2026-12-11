@@ -8,6 +8,9 @@
 #include <float.h>
 #include <math.h>
 #include <string.h>
+#ifdef _OPENMP
+#include <omp.h>
+#endif
 
 enum {
     CAS_MAXORB = 14,
@@ -368,24 +371,31 @@ static int kh_table_init(kh_table *t, int norb, int nsa, const uint32_t *astr, i
     return 0;
 }
 
-/* Compute D[kl, K] = <K | E_kl | C> for all orbital pairs kl = k*norb + l and determinants K. */
-static void kh_build_d(const kh_table *t, const double *restrict c, double *restrict D) {
+/* Compute D[kl, v, K] = <K | E_kl | C_v> for nvec trial vectors in parallel. */
+static void kh_build_d(const kh_table *t, int nvec, const double *restrict c, double *restrict D) {
     const int n2 = t->norb * t->norb, nsa = t->nsa, nsb = t->nsb, ndet = t->ndet;
-    for (int kl = 0; kl < n2; kl++) {
-        double *restrict row = D + (size_t)kl * (size_t)ndet;
+    const int ntot = n2 * nvec;
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static)
+#endif
+    for (int klv = 0; klv < ntot; klv++) {
+        const int kl = klv / nvec;
+        const int v = klv % nvec;
+        const double *restrict cv = c + (size_t)v * (size_t)ndet;
+        double *restrict row = D + (size_t)klv * (size_t)ndet;
         memset(row, 0, (size_t)ndet * sizeof(double));
         const int a0 = t->la_off[kl], a1 = t->la_off[kl + 1];
         for (int e = a0; e < a1; e++) {
             const int src = t->la[e].src, dst = t->la[e].dst;
             const double sgn = (double)t->la[e].sign;
-            const double *restrict c_src = c + (size_t)src * (size_t)nsb;
+            const double *restrict c_src = cv + (size_t)src * (size_t)nsb;
             double *restrict d_dst = row + (size_t)dst * (size_t)nsb;
             for (int ib = 0; ib < nsb; ib++)
                 d_dst[ib] += sgn * c_src[ib];
         }
         const int b0 = t->lb_off[kl], b1 = t->lb_off[kl + 1];
         for (int ia = 0; ia < nsa; ia++) {
-            const double *restrict c_a = c + (size_t)ia * (size_t)nsb;
+            const double *restrict c_a = cv + (size_t)ia * (size_t)nsb;
             double *restrict d_a = row + (size_t)ia * (size_t)nsb;
             for (int e = b0; e < b1; e++)
                 d_a[t->lb[e].dst] += (double)t->lb[e].sign * c_a[t->lb[e].src];
@@ -393,31 +403,59 @@ static void kh_build_d(const kh_table *t, const double *restrict c, double *rest
     }
 }
 
-/* Knowles-Handy sigma vector: sigma = (sum_pq k1_pq E_pq + 0.5 sum_pqrs eri_pqrs E_pq E_rs) C. */
+/* Batched Knowles-Handy sigma: sigma_v = (sum_pq k1_pq E_pq + 0.5 sum_pqrs eri_pqrs E_pq E_rs) C_v. */
 static void kh_sigma(const gdft_blas *bl, const kh_table *t, const double *restrict k1, const double *restrict g2,
-    const double *restrict c, double *restrict sig, double *restrict D, double *restrict F) {
+    int nvec, const double *restrict c, double *restrict sig, double *restrict D, double *restrict F) {
     const int norb = t->norb, n2 = norb * norb, nsa = t->nsa, nsb = t->nsb, ndet = t->ndet;
-    kh_build_d(t, c, D);
-    bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n2, ndet, n2, 1.0, g2, n2, D, ndet, 0.0, F, ndet);
-    bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, 1, ndet, n2, 1.0, k1, n2, D, ndet, 0.0, sig, ndet);
-    for (int p = 0; p < norb; p++) {
-        for (int q = 0; q < norb; q++) {
-            const int pq = p * norb + q, qp = q * norb + p;
-            const double *restrict fpq = F + (size_t)pq * (size_t)ndet;
-            const int a0 = t->la_off[qp], a1 = t->la_off[qp + 1];
-            for (int e = a0; e < a1; e++) {
-                const double sgn = (double)t->la[e].sign;
-                double *restrict dst = sig + (size_t)t->la[e].src * (size_t)nsb;
-                const double *restrict src = fpq + (size_t)t->la[e].dst * (size_t)nsb;
-                for (int jb = 0; jb < nsb; jb++)
-                    dst[jb] += sgn * src[jb];
+    const int64_t ncols = (int64_t)nvec * (int64_t)ndet;
+    kh_build_d(t, nvec, c, D);
+    bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n2, ncols, n2, 1.0, g2, n2, D, ncols, 0.0, F, ncols);
+    bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, 1, ncols, n2, 1.0, k1, n2, D, ncols, 0.0, sig, ncols);
+#ifdef _OPENMP
+#pragma omp parallel
+#endif
+    {
+#ifdef _OPENMP
+        const int tid = omp_get_thread_num(), nt = omp_get_num_threads();
+#else
+        const int tid = 0, nt = 1;
+#endif
+        const int jb0 = (nsb * tid) / nt, jb1 = (nsb * (tid + 1)) / nt;
+        const int ja0 = (nsa * tid) / nt, ja1 = (nsa * (tid + 1)) / nt;
+        for (int v = 0; v < nvec; v++) {
+            double *restrict sv = sig + (size_t)v * (size_t)ndet;
+            for (int p = 0; p < norb; p++) {
+                for (int q = 0; q < norb; q++) {
+                    const int pq = p * norb + q, qp = q * norb + p;
+                    const double *restrict fpq = F + ((size_t)pq * (size_t)nvec + (size_t)v) * (size_t)ndet;
+                    const int a0 = t->la_off[qp], a1 = t->la_off[qp + 1];
+                    for (int e = a0; e < a1; e++) {
+                        const double sgn = (double)t->la[e].sign;
+                        double *restrict dst = sv + (size_t)t->la[e].src * (size_t)nsb;
+                        const double *restrict src = fpq + (size_t)t->la[e].dst * (size_t)nsb;
+                        for (int jb = jb0; jb < jb1; jb++)
+                            dst[jb] += sgn * src[jb];
+                    }
+                }
             }
-            const int b0 = t->lb_off[qp], b1 = t->lb_off[qp + 1];
-            for (int e = b0; e < b1; e++) {
-                const double sgn = (double)t->lb[e].sign;
-                const int dst_b = t->lb[e].src, src_b = t->lb[e].dst;
-                for (int ja = 0; ja < nsa; ja++)
-                    sig[(size_t)ja * (size_t)nsb + (size_t)dst_b] += sgn * fpq[(size_t)ja * (size_t)nsb + (size_t)src_b];
+        }
+#ifdef _OPENMP
+#pragma omp barrier
+#endif
+        for (int v = 0; v < nvec; v++) {
+            double *restrict sv = sig + (size_t)v * (size_t)ndet;
+            for (int ja = ja0; ja < ja1; ja++) {
+                double *restrict sja = sv + (size_t)ja * (size_t)nsb;
+                for (int p = 0; p < norb; p++) {
+                    for (int q = 0; q < norb; q++) {
+                        const int pq = p * norb + q, qp = q * norb + p;
+                        const double *restrict fpq = F + ((size_t)pq * (size_t)nvec + (size_t)v) * (size_t)ndet
+                            + (size_t)ja * (size_t)nsb;
+                        const int b0 = t->lb_off[qp], b1 = t->lb_off[qp + 1];
+                        for (int e = b0; e < b1; e++)
+                            sja[t->lb[e].src] += (double)t->lb[e].sign * fpq[t->lb[e].dst];
+                    }
+                }
             }
         }
     }
@@ -432,7 +470,7 @@ static int kh_compute_rdm(const gdft_blas *bl, const kh_table *t, const double *
     double *raw2 = gdft_take((size_t)n2 * (size_t)n2 * sizeof(double));
     if (!D || !raw2)
         return gdft_arena_free(smark), -1;
-    kh_build_d(t, c, D);
+    kh_build_d(t, 1, c, D);
     bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n2, 1, ndet, 1.0, D, ndet, c, 1, 0.0, rdm1, 1);
     bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, n2, n2, ndet, 1.0, D, ndet, D, ndet, 0.0, raw2, n2);
     for (int p = 0; p < norb; p++)
@@ -462,11 +500,15 @@ static int kh_solve_ci_roots(const gdft_blas *bl, const kh_table *t, const uint3
         c_out[0] = 1.0;
         return 0;
     }
+    int init_sub = k < 4 ? 4 : k + 2;
+    if (init_sub > ndet)
+        init_sub = ndet;
+    const int max_batch = (init_sub > k) ? init_sub : k;
     const gdft_mark smark = gdft_arena_mark();
     double *k1 = gdft_take((size_t)n2 * sizeof(double));
     double *g2 = gdft_take((size_t)n2 * (size_t)n2 * sizeof(double));
-    double *D = gdft_take((size_t)n2 * (size_t)ndet * sizeof(double));
-    double *F = gdft_take((size_t)n2 * (size_t)ndet * sizeof(double));
+    double *D = gdft_take((size_t)n2 * (size_t)max_batch * (size_t)ndet * sizeof(double));
+    double *F = gdft_take((size_t)n2 * (size_t)max_batch * (size_t)ndet * sizeof(double));
     double *diag = gdft_take((size_t)ndet * sizeof(double));
     if (!k1 || !g2 || !D || !F || !diag)
         return gdft_arena_free(smark), -1;
@@ -483,9 +525,6 @@ static int kh_solve_ci_roots(const gdft_blas *bl, const kh_table *t, const uint3
     for (int i = 0; i < ndet; i++)
         diag[i] = det_h_elem(da[i], db[i], da[i], db[i], norb, h1, eri);
 
-    int init_sub = k < 4 ? 4 : k + 2;
-    if (init_sub > ndet)
-        init_sub = ndet;
     int max_sub = 4 * k + 24;
     if (max_sub < 32)
         max_sub = 32;
@@ -529,8 +568,8 @@ static int kh_solve_ci_roots(const gdft_blas *bl, const kh_table *t, const uint3
     const double precond_flr = 1e-2, orth_tol = 1e-10;
     for (int it = 0; it < CAS_CI_MAXIT; it++) {
         const int b0 = m - n_new;
-        for (int b = b0; b < m; b++)
-            kh_sigma(bl, t, k1, g2, V + (size_t)b * (size_t)ndet, W + (size_t)b * (size_t)ndet, D, F);
+        if (n_new > 0)
+            kh_sigma(bl, t, k1, g2, n_new, V + (size_t)b0 * (size_t)ndet, W + (size_t)b0 * (size_t)ndet, D, F);
 
         bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, m, m, ndet, 1.0, V, ndet, W, ndet, 0.0, hsub, m);
         for (int a = 0; a < m; a++)

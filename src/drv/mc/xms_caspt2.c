@@ -8,6 +8,7 @@
 #include <omp.h>
 #endif
 #include <math.h>
+#include <stdatomic.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -501,14 +502,14 @@ static int xms_class_h(const xms_bblk *bk, int nstates, const double *eps,
     const int voff = ncore + ncas;
     const int npair = (ncore * (ncore + 1)) / 2;
     double e_h = 0.0;
-    int oom = 0;
+    _Atomic int oom = 0;
     gdft_blas_clamp_enter(bk->bl);
 #pragma omp parallel num_threads(bk->nthreads) reduction(+ : e_h)
     {
         const gdft_mark tmk = gdft_arena_mark();
         double *kab = gdft_take((size_t)nvirt * nvirt * sizeof(double));
         if (!kab)
-            __atomic_store_n(&oom, 1, __ATOMIC_RELAXED);
+            atomic_store_explicit(&oom, 1, memory_order_relaxed);
 #pragma omp for schedule(dynamic, 1)
         for (int p = 0; p < npair; p++) {
             if (!kab) continue;
@@ -535,14 +536,14 @@ static int xms_class_h(const xms_bblk *bk, int nstates, const double *eps,
         gdft_arena_free(tmk);
     }
     gdft_blas_clamp_leave(bk->bl);
-    if (oom)
+    if (atomic_load_explicit(&oom, memory_order_relaxed))
         return -1;
     for (int M = 0; M < nstates; M++)
         h2[M * nstates + M] += e_h;
     return 0;
 }
 
-/* Class G: core-act -> virt-virt using BLAS-3 dgemm per core orbital. */
+/* Class G: core-act -> virt-virt via BLAS-3 dgemm and OpenMP over core orbitals. */
 static int xms_class_g(const xms_bblk *bk, int nstates,
     int na, int nb, int nsa, int nsb, const uint32_t *astr, const uint32_t *bstr,
     const double *eps, const double *e0_act, const double *ci_rot,
@@ -555,7 +556,7 @@ static int xms_class_g(const xms_bblk *bk, int nstates,
     uint32_t *s_m = gdft_take((size_t)_XMS_MAXSTR * sizeof(uint32_t));
     double *h2_thr = gdft_take_zeros((size_t)bk->nthreads * (size_t)nstates * nstates * sizeof(double));
     if (!s_m || !h2_thr) { gdft_arena_free(mk); return -1; }
-    int oom = 0;
+    _Atomic int oom = 0;
     for (int spin = 0; spin < 2; spin++) {
         const int nk = (spin == 0) ? (na - 1) : (nb - 1);
         if (nk < 0)
@@ -566,8 +567,9 @@ static int xms_class_g(const xms_bblk *bk, int nstates,
         const uint32_t *am = (spin == 0) ? s_m : astr;
         const uint32_t *bm = (spin == 0) ? bstr : s_m;
         const int ndet_m = nsa_m * nsb_m;
+        const int64_t nsd = (int64_t)nstates * ndet_m;
         const gdft_mark mk2 = gdft_arena_mark();
-        double *ann1 = gdft_take((size_t)nstates * ndet_m * ncas * sizeof(double));
+        double *ann1 = gdft_take((size_t)nsd * ncas * sizeof(double));
         double *fdet = gdft_take((size_t)ndet_m * sizeof(double));
         if (!ann1 || !fdet) { gdft_arena_free(mk2); gdft_arena_free(mk); return -1; }
         xms_build_ann1(ncas, nsa, nsb, astr, bstr, nsa_m, nsb_m, am, bm, spin, nstates, ci_rot, ann1);
@@ -584,48 +586,46 @@ static int xms_class_g(const xms_bblk *bk, int nstates,
 #endif
             double *h2_loc = h2_thr + (size_t)tid * nstates * nstates;
             const gdft_mark tmk = gdft_arena_mark();
-            double *git = gdft_take((size_t)ncas * nvirt * nvirt * sizeof(double));
+            double *git = gdft_take((size_t)nvirt * ncas * nvirt * sizeof(double));
+            double *g_same = gdft_take((size_t)ncas * nvirt * sizeof(double));
+            double *v_opp = gdft_take((size_t)nsd * nvirt * sizeof(double));
+            double *v_same = gdft_take((size_t)nsd * nvirt * sizeof(double));
             double *vm = gdft_take((size_t)nstates * sizeof(double));
             double *dn = gdft_take((size_t)nstates * sizeof(double));
-            const int ok = (git && vm && dn);
+            const int ok = (git && g_same && v_opp && v_same && vm && dn);
             if (!ok)
-                __atomic_store_n(&oom, 1, __ATOMIC_RELAXED);
+                atomic_store_explicit(&oom, 1, memory_order_relaxed);
 #pragma omp for schedule(static)
             for (int i = 0; i < ncore; i++) {
                 if (!ok) continue;
                 const double *bi = bk->cv + (int64_t)i * nvirt * nfit;
-                /* git[(t*nvirt + b)*nvirt + a] = (a, i | b, t) */
-                bk->bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, (int64_t)ncas * nvirt, nvirt, nfit,
-                    1.0, bk->av, nfit, bi, nfit, 0.0, git, nvirt);
+                bk->bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, nvirt, (int64_t)ncas * nvirt, nfit,
+                    1.0, bi, nfit, bk->av, nfit, 0.0, git, (int64_t)ncas * nvirt);
                 for (int a = 0; a < nvirt; a++) {
-                    for (int b = 0; b < nvirt; b++) {
-                        double k_opp[14], k_same[14];
+                    const double *ga = git + (size_t)a * ncas * nvirt;
+                    bk->bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nsd, nvirt, ncas,
+                        1.0, ann1, ncas, ga, nvirt, 0.0, v_opp, nvirt);
+                    const int nb_hi = nvirt - a - 1;
+                    if (nb_hi > 0) {
                         for (int t = 0; t < ncas; t++) {
-                            const double aibt = git[((size_t)t * nvirt + b) * nvirt + a];
-                            k_opp[t] = aibt;
-                            if (a < b) {
-                                const double biat = git[((size_t)t * nvirt + a) * nvirt + b];
-                                k_same[t] = aibt - biat;
-                            }
+                            for (int b = a + 1; b < nvirt; b++)
+                                g_same[(size_t)t * nb_hi + (b - a - 1)] =
+                                    ga[(size_t)t * nvirt + b] - git[((size_t)b * ncas + t) * nvirt + a];
                         }
+                        bk->bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nsd, nb_hi, ncas,
+                            1.0, ann1, ncas, g_same, nb_hi, 0.0, v_same, nb_hi);
+                    }
+                    for (int b = 0; b < nvirt; b++) {
                         const double de_ext = eps[voff + a] + eps[voff + b] - eps[i];
                         for (int mu = 0; mu < ndet_m; mu++) {
                             for (int N = 0; N < nstates; N++)
                                 dn[N] = de_ext + fdet[mu] - e0_act[N];
-                            for (int M = 0; M < nstates; M++) {
-                                const double *am_row = ann1 + (M * ndet_m + mu) * ncas;
-                                double sv = 0.0;
-                                for (int t = 0; t < ncas; t++) sv += am_row[t] * k_opp[t];
-                                vm[M] = sv;
-                            }
+                            for (int M = 0; M < nstates; M++)
+                                vm[M] = v_opp[((size_t)M * ndet_m + mu) * nvirt + b];
                             xms_accum_heff(nstates, vm, dn, shift_r, shift_i, h2_loc);
                             if (a < b) {
-                                for (int M = 0; M < nstates; M++) {
-                                    const double *am_row = ann1 + (M * ndet_m + mu) * ncas;
-                                    double sv = 0.0;
-                                    for (int t = 0; t < ncas; t++) sv += am_row[t] * k_same[t];
-                                    vm[M] = sv;
-                                }
+                                for (int M = 0; M < nstates; M++)
+                                    vm[M] = v_same[((size_t)M * ndet_m + mu) * nb_hi + (b - a - 1)];
                                 xms_accum_heff(nstates, vm, dn, shift_r, shift_i, h2_loc);
                             }
                         }
@@ -636,7 +636,7 @@ static int xms_class_g(const xms_bblk *bk, int nstates,
         }
         gdft_blas_clamp_leave(bk->bl);
         gdft_arena_free(mk2);
-        if (oom) { gdft_arena_free(mk); return -1; }
+        if (atomic_load_explicit(&oom, memory_order_relaxed)) { gdft_arena_free(mk); return -1; }
     }
     for (int tid = 0; tid < bk->nthreads; tid++)
         for (int k = 0; k < nstates * nstates; k++)
@@ -645,7 +645,7 @@ static int xms_class_g(const xms_bblk *bk, int nstates,
     return 0;
 }
 
-/* Class F: core-core -> act-virt. */
+/* Class F: core-core -> act-virt via BLAS-3 dgemm and OpenMP over virtual orbitals. */
 static int xms_class_f(int nmo, int ncore, int ncas, int nvirt, int nfit, int nstates,
     int na, int nb, int nsa, int nsb, const uint32_t *astr, const uint32_t *bstr,
     const xms_bblk *bk, const double *eps, const double *e0_act, const double *ci_rot,
@@ -656,9 +656,9 @@ static int xms_class_f(int nmo, int ncore, int ncas, int nvirt, int nfit, int ns
     const int voff = ncore + ncas;
     const gdft_mark mk = gdft_arena_mark();
     uint32_t *s_p = gdft_take((size_t)_XMS_MAXSTR * sizeof(uint32_t));
-    double *vm = gdft_take((size_t)nstates * sizeof(double));
-    double *dn = gdft_take((size_t)nstates * sizeof(double));
-    if (!s_p || !vm || !dn) { gdft_arena_free(mk); return -1; }
+    double *h2_thr = gdft_take_zeros((size_t)bk->nthreads * (size_t)nstates * nstates * sizeof(double));
+    if (!s_p || !h2_thr) { gdft_arena_free(mk); return -1; }
+    _Atomic int oom = 0;
     for (int spin = 0; spin < 2; spin++) {
         const int nk = (spin == 0) ? (na + 1) : (nb + 1);
         if (nk > ncas)
@@ -669,83 +669,113 @@ static int xms_class_f(int nmo, int ncore, int ncas, int nvirt, int nfit, int ns
         const uint32_t *ap = (spin == 0) ? s_p : astr;
         const uint32_t *bp = (spin == 0) ? bstr : s_p;
         const int ndet_p = nsa_p * nsb_p;
+        const int64_t nsd = (int64_t)nstates * ndet_p;
         const gdft_mark mk2 = gdft_arena_mark();
-        double *cre1 = gdft_take((size_t)nstates * ndet_p * ncas * sizeof(double));
+        double *cre1 = gdft_take((size_t)nsd * ncas * sizeof(double));
         double *fdet = gdft_take((size_t)ndet_p * sizeof(double));
         if (!cre1 || !fdet) { gdft_arena_free(mk2); gdft_arena_free(mk); return -1; }
         xms_build_cre1(ncas, nsa, nsb, astr, bstr, nsa_p, nsb_p, ap, bp, spin, nstates, ci_rot, cre1);
         for (int ia = 0; ia < nsa_p; ia++)
             for (int ib = 0; ib < nsb_p; ib++)
                 fdet[ia * nsb_p + ib] = xms_det_fock(ap[ia], bp[ib], eps + ncore);
-        for (int i = 0; i < ncore; i++) {
-            for (int j = 0; j < ncore; j++) {
-                for (int a = 0; a < nvirt; a++) {
-                    double k_opp[14], k_same[14];
-                    for (int t = 0; t < ncas; t++) {
-                        const double aitj = xms_dot_nfit(nfit, bk->cv + ((int64_t)i * nvirt + a) * nfit, bk->ca + ((int64_t)j * ncas + t) * nfit);
-                        k_opp[t] = aitj;
-                        if (i < j) {
-                            const double ajti = xms_dot_nfit(nfit, bk->cv + ((int64_t)j * nvirt + a) * nfit, bk->ca + ((int64_t)i * ncas + t) * nfit);
-                            k_same[t] = aitj - ajti;
-                        }
+        gdft_blas_clamp_enter(bk->bl);
+#pragma omp parallel num_threads(bk->nthreads)
+        {
+#ifdef _OPENMP
+            const int tid = omp_get_thread_num();
+#else
+            const int tid = 0;
+#endif
+            double *h2_loc = h2_thr + (size_t)tid * nstates * nstates;
+            const gdft_mark tmk = gdft_arena_mark();
+            double *cva = gdft_take((size_t)ncore * nfit * sizeof(double));
+            double *ga = gdft_take((size_t)ncore * ncore * ncas * sizeof(double));
+            double *g_opp = gdft_take((size_t)ncas * ncore * sizeof(double));
+            double *g_same = gdft_take((size_t)ncas * ncore * sizeof(double));
+            double *v_opp = gdft_take((size_t)nsd * ncore * sizeof(double));
+            double *v_same = gdft_take((size_t)nsd * ncore * sizeof(double));
+            double *vm = gdft_take((size_t)nstates * sizeof(double));
+            double *dn = gdft_take((size_t)nstates * sizeof(double));
+            const int ok = (cva && ga && g_opp && g_same && v_opp && v_same && vm && dn);
+            if (!ok)
+                atomic_store_explicit(&oom, 1, memory_order_relaxed);
+#pragma omp for schedule(static)
+            for (int a = 0; a < nvirt; a++) {
+                if (!ok) continue;
+                for (int i = 0; i < ncore; i++)
+                    memcpy(cva + (size_t)i * nfit, bk->cv + ((int64_t)i * nvirt + a) * nfit, (size_t)nfit * sizeof(double));
+                bk->bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, ncore, (int64_t)ncore * ncas, nfit,
+                    1.0, cva, nfit, bk->ca, nfit, 0.0, ga, (int64_t)ncore * ncas);
+                for (int i = 0; i < ncore; i++) {
+                    const double *gi = ga + (size_t)i * ncore * ncas;
+                    for (int t = 0; t < ncas; t++)
+                        for (int j = 0; j < ncore; j++)
+                            g_opp[(size_t)t * ncore + j] = gi[(size_t)j * ncas + t];
+                    bk->bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nsd, ncore, ncas,
+                        1.0, cre1, ncas, g_opp, ncore, 0.0, v_opp, ncore);
+                    const int nj_hi = ncore - i - 1;
+                    if (nj_hi > 0) {
+                        for (int t = 0; t < ncas; t++)
+                            for (int j = i + 1; j < ncore; j++)
+                                g_same[(size_t)t * nj_hi + (j - i - 1)] =
+                                    gi[(size_t)j * ncas + t] - ga[((size_t)j * ncore + i) * ncas + t];
+                        bk->bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nsd, nj_hi, ncas,
+                            1.0, cre1, ncas, g_same, nj_hi, 0.0, v_same, nj_hi);
                     }
-                    const double de_ext = eps[voff + a] - eps[i] - eps[j];
-                    for (int nu = 0; nu < ndet_p; nu++) {
-                        for (int N = 0; N < nstates; N++)
-                            dn[N] = de_ext + fdet[nu] - e0_act[N];
-                        for (int M = 0; M < nstates; M++) {
-                            const double *cm = cre1 + (M * ndet_p + nu) * ncas;
-                            double s = 0.0;
-                            for (int t = 0; t < ncas; t++)
-                                s += cm[t] * k_opp[t];
-                            vm[M] = s;
-                        }
-                        xms_accum_heff(nstates, vm, dn, shift_r, shift_i, h2);
-                        if (i < j) {
-                            for (int M = 0; M < nstates; M++) {
-                                const double *cm = cre1 + (M * ndet_p + nu) * ncas;
-                                double s = 0.0;
-                                for (int t = 0; t < ncas; t++)
-                                    s += cm[t] * k_same[t];
-                                vm[M] = s;
+                    for (int j = 0; j < ncore; j++) {
+                        const double de_ext = eps[voff + a] - eps[i] - eps[j];
+                        for (int nu = 0; nu < ndet_p; nu++) {
+                            for (int N = 0; N < nstates; N++)
+                                dn[N] = de_ext + fdet[nu] - e0_act[N];
+                            for (int M = 0; M < nstates; M++)
+                                vm[M] = v_opp[((size_t)M * ndet_p + nu) * ncore + j];
+                            xms_accum_heff(nstates, vm, dn, shift_r, shift_i, h2_loc);
+                            if (i < j) {
+                                for (int M = 0; M < nstates; M++)
+                                    vm[M] = v_same[((size_t)M * ndet_p + nu) * nj_hi + (j - i - 1)];
+                                xms_accum_heff(nstates, vm, dn, shift_r, shift_i, h2_loc);
                             }
-                            xms_accum_heff(nstates, vm, dn, shift_r, shift_i, h2);
                         }
                     }
                 }
             }
+            gdft_arena_free(tmk);
         }
+        gdft_blas_clamp_leave(bk->bl);
         gdft_arena_free(mk2);
+        if (atomic_load_explicit(&oom, memory_order_relaxed)) { gdft_arena_free(mk); return -1; }
     }
+    for (int tid = 0; tid < bk->nthreads; tid++)
+        for (int k = 0; k < nstates * nstates; k++)
+            h2[k] += h2_thr[(size_t)tid * nstates * nstates + k];
     gdft_arena_free(mk);
     return 0;
 }
 
-/* Class E: act-act -> virt-virt (aa, bb, ab spin sectors). */
-static void xms_class_e(int nmo, int ncore, int ncas, int nvirt, int nfit, int nstates,
+/* Class E: act-act -> virt-virt (aa, bb, ab spin sectors) via BLAS-3 dgemm + OpenMP. */
+static int xms_class_e(int nmo, int ncore, int ncas, int nvirt, int nfit, int nstates,
     int na, int nb, int nsa, int nsb, const uint32_t *astr, const uint32_t *bstr,
     const xms_bblk *bk, const double *eps, const double *e0_act, const double *ci_rot,
     double shift_r, double shift_i, double *h2) {
     (void)nmo;
     if (ncas <= 0 || nvirt <= 0)
-        return;
-    const int voff = ncore + ncas;
-    const int nc2 = ncas * ncas;
+        return 0;
+    const int voff = ncore + ncas, nc2 = ncas * ncas;
     const gdft_mark mk = gdft_arena_mark();
     uint32_t *s1 = gdft_take((size_t)_XMS_MAXSTR * sizeof(uint32_t));
     uint32_t *s2 = gdft_take((size_t)_XMS_MAXSTR * sizeof(uint32_t));
-    double *vm = gdft_take((size_t)nstates * sizeof(double));
-    double *dn = gdft_take((size_t)nstates * sizeof(double));
-    if (!s1 || !s2 || !vm || !dn) { gdft_arena_free(mk); return; }
-    /* Opposite-spin alpha-beta sector */
+    double *h2_thr = gdft_take_zeros((size_t)bk->nthreads * (size_t)nstates * nstates * sizeof(double));
+    if (!s1 || !s2 || !h2_thr) { gdft_arena_free(mk); return -1; }
+    _Atomic int oom = 0;
     if (na >= 1 && nb >= 1) {
         const int nsa_m = xms_gen_strings(ncas, na - 1, s1, _XMS_MAXSTR);
         const int nsb_m = xms_gen_strings(ncas, nb - 1, s2, _XMS_MAXSTR);
         const int ndet_m = nsa_m * nsb_m;
+        const int64_t nsd = (int64_t)nstates * ndet_m;
         const gdft_mark mk2 = gdft_arena_mark();
-        double *ann2 = gdft_take_zeros((size_t)nstates * ndet_m * nc2 * sizeof(double));
+        double *ann2 = gdft_take_zeros((size_t)nsd * nc2 * sizeof(double));
         double *fdet = gdft_take((size_t)ndet_m * sizeof(double));
-        if (!ann2 || !fdet) { gdft_arena_free(mk2); gdft_arena_free(mk); return; }
+        if (!ann2 || !fdet) { gdft_arena_free(mk2); gdft_arena_free(mk); return -1; }
         for (int ia = 0; ia < nsa_m; ia++)
             for (int ib = 0; ib < nsb_m; ib++)
                 fdet[ia * nsb_m + ib] = xms_det_fock(s1[ia], s2[ib], eps + ncore);
@@ -769,31 +799,55 @@ static void xms_class_e(int nmo, int ncore, int ncas, int nvirt, int nfit, int n
                 }
             }
         }
-        double *g_ab = gdft_take((size_t)nc2 * sizeof(double));
-        if (!g_ab) { gdft_arena_free(mk2); gdft_arena_free(mk); return; }
-        for (int a = 0; a < nvirt; a++) {
-            for (int b = 0; b < nvirt; b++) {
+        gdft_blas_clamp_enter(bk->bl);
+#pragma omp parallel num_threads(bk->nthreads)
+        {
+#ifdef _OPENMP
+            const int tid = omp_get_thread_num();
+#else
+            const int tid = 0;
+#endif
+            double *h2_loc = h2_thr + (size_t)tid * nstates * nstates;
+            const gdft_mark tmk = gdft_arena_mark();
+            double *ava = gdft_take((size_t)ncas * nfit * sizeof(double));
+            double *ga = gdft_take((size_t)nc2 * nvirt * sizeof(double));
+            double *gmat = gdft_take((size_t)nc2 * nvirt * sizeof(double));
+            double *vmat = gdft_take((size_t)nsd * nvirt * sizeof(double));
+            double *vm = gdft_take((size_t)nstates * sizeof(double));
+            double *dn = gdft_take((size_t)nstates * sizeof(double));
+            const int ok = (ava && ga && gmat && vmat && vm && dn);
+            if (!ok)
+                atomic_store_explicit(&oom, 1, memory_order_relaxed);
+#pragma omp for schedule(static)
+            for (int a = 0; a < nvirt; a++) {
+                if (!ok) continue;
+                for (int t = 0; t < ncas; t++)
+                    memcpy(ava + (size_t)t * nfit, bk->av + ((int64_t)t * nvirt + a) * nfit, (size_t)nfit * sizeof(double));
+                bk->bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, ncas, (int64_t)ncas * nvirt, nfit,
+                    1.0, ava, nfit, bk->av, nfit, 0.0, ga, (int64_t)ncas * nvirt);
                 for (int t = 0; t < ncas; t++)
                     for (int u = 0; u < ncas; u++)
-                        g_ab[t * ncas + u] = xms_dot_nfit(nfit, bk->av + ((int64_t)t * nvirt + a) * nfit, bk->av + ((int64_t)u * nvirt + b) * nfit);
-                const double de_ext = eps[voff + a] + eps[voff + b];
-                for (int kap = 0; kap < ndet_m; kap++) {
-                    for (int N = 0; N < nstates; N++)
-                        dn[N] = de_ext + fdet[kap] - e0_act[N];
-                    for (int M = 0; M < nstates; M++) {
-                        const double *row = ann2 + (M * ndet_m + kap) * nc2;
-                        double s = 0.0;
-                        for (int tu = 0; tu < nc2; tu++)
-                            s += row[tu] * g_ab[tu];
-                        vm[M] = s;
+                        memcpy(gmat + (size_t)(t * ncas + u) * nvirt,
+                            ga + ((size_t)t * ncas + u) * nvirt, (size_t)nvirt * sizeof(double));
+                bk->bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nsd, nvirt, nc2,
+                    1.0, ann2, nc2, gmat, nvirt, 0.0, vmat, nvirt);
+                for (int b = 0; b < nvirt; b++) {
+                    const double de_ext = eps[voff + a] + eps[voff + b];
+                    for (int kap = 0; kap < ndet_m; kap++) {
+                        for (int N = 0; N < nstates; N++)
+                            dn[N] = de_ext + fdet[kap] - e0_act[N];
+                        for (int M = 0; M < nstates; M++)
+                            vm[M] = vmat[((size_t)M * ndet_m + kap) * nvirt + b];
+                        xms_accum_heff(nstates, vm, dn, shift_r, shift_i, h2_loc);
                     }
-                    xms_accum_heff(nstates, vm, dn, shift_r, shift_i, h2);
                 }
             }
+            gdft_arena_free(tmk);
         }
+        gdft_blas_clamp_leave(bk->bl);
         gdft_arena_free(mk2);
+        if (atomic_load_explicit(&oom, memory_order_relaxed)) { gdft_arena_free(mk); return -1; }
     }
-    /* Same-spin alpha-alpha and beta-beta sectors */
     for (int spin = 0; spin < 2; spin++) {
         const int nk = (spin == 0) ? (na - 2) : (nb - 2);
         if (nk < 0 || nvirt < 2)
@@ -804,10 +858,11 @@ static void xms_class_e(int nmo, int ncore, int ncas, int nvirt, int nfit, int n
         const uint32_t *am = (spin == 0) ? s1 : astr;
         const uint32_t *bm = (spin == 0) ? bstr : s1;
         const int ndet_m = nsa_m * nsb_m;
+        const int64_t nsd = (int64_t)nstates * ndet_m;
         const gdft_mark mk2 = gdft_arena_mark();
-        double *ann2 = gdft_take_zeros((size_t)nstates * ndet_m * nc2 * sizeof(double));
+        double *ann2 = gdft_take_zeros((size_t)nsd * nc2 * sizeof(double));
         double *fdet = gdft_take((size_t)ndet_m * sizeof(double));
-        if (!ann2 || !fdet) { gdft_arena_free(mk2); gdft_arena_free(mk); return; }
+        if (!ann2 || !fdet) { gdft_arena_free(mk2); gdft_arena_free(mk); return -1; }
         for (int ia = 0; ia < nsa_m; ia++)
             for (int ib = 0; ib < nsb_m; ib++)
                 fdet[ia * nsb_m + ib] = xms_det_fock(am[ia], bm[ib], eps + ncore);
@@ -831,59 +886,94 @@ static void xms_class_e(int nmo, int ncore, int ncas, int nvirt, int nfit, int n
                 }
             }
         }
-        double *g_ab = gdft_take((size_t)nc2 * sizeof(double));
-        if (!g_ab) { gdft_arena_free(mk2); gdft_arena_free(mk); return; }
-        for (int a = 0; a < nvirt; a++) {
-            for (int b = a + 1; b < nvirt; b++) {
-                memset(g_ab, 0, (size_t)nc2 * sizeof(double));
+        gdft_blas_clamp_enter(bk->bl);
+#pragma omp parallel num_threads(bk->nthreads)
+        {
+#ifdef _OPENMP
+            const int tid = omp_get_thread_num();
+#else
+            const int tid = 0;
+#endif
+            double *h2_loc = h2_thr + (size_t)tid * nstates * nstates;
+            const gdft_mark tmk = gdft_arena_mark();
+            double *ava = gdft_take((size_t)ncas * nfit * sizeof(double));
+            double *ga = gdft_take((size_t)nc2 * nvirt * sizeof(double));
+            double *gmat = gdft_take((size_t)nc2 * nvirt * sizeof(double));
+            double *vmat = gdft_take((size_t)nsd * nvirt * sizeof(double));
+            double *vm = gdft_take((size_t)nstates * sizeof(double));
+            double *dn = gdft_take((size_t)nstates * sizeof(double));
+            const int ok = (ava && ga && gmat && vmat && vm && dn);
+            if (!ok)
+                atomic_store_explicit(&oom, 1, memory_order_relaxed);
+#pragma omp for schedule(dynamic, 1)
+            for (int a = 0; a < nvirt - 1; a++) {
+                if (!ok) continue;
+                const int nb_hi = nvirt - a - 1;
                 for (int t = 0; t < ncas; t++)
-                    for (int u = t + 1; u < ncas; u++)
-                        g_ab[t * ncas + u] = xms_dot_nfit(nfit, bk->av + ((int64_t)t * nvirt + a) * nfit, bk->av + ((int64_t)u * nvirt + b) * nfit)
-                            - xms_dot_nfit(nfit, bk->av + ((int64_t)u * nvirt + a) * nfit, bk->av + ((int64_t)t * nvirt + b) * nfit);
-                const double de_ext = eps[voff + a] + eps[voff + b];
-                for (int kap = 0; kap < ndet_m; kap++) {
-                    for (int N = 0; N < nstates; N++)
-                        dn[N] = de_ext + fdet[kap] - e0_act[N];
-                    for (int M = 0; M < nstates; M++) {
-                        const double *row = ann2 + (M * ndet_m + kap) * nc2;
-                        double s = 0.0;
-                        for (int t = 0; t < ncas; t++)
-                            for (int u = t + 1; u < ncas; u++)
-                                s += row[t * ncas + u] * g_ab[t * ncas + u];
-                        vm[M] = s;
+                    memcpy(ava + (size_t)t * nfit, bk->av + ((int64_t)t * nvirt + a) * nfit, (size_t)nfit * sizeof(double));
+                bk->bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, ncas, (int64_t)ncas * nvirt, nfit,
+                    1.0, ava, nfit, bk->av, nfit, 0.0, ga, (int64_t)ncas * nvirt);
+                memset(gmat, 0, (size_t)nc2 * nb_hi * sizeof(double));
+                for (int t = 0; t < ncas; t++) {
+                    for (int u = t + 1; u < ncas; u++) {
+                        double *dst = gmat + (size_t)(t * ncas + u) * nb_hi;
+                        const double *gtu = ga + ((size_t)t * ncas + u) * nvirt + (a + 1);
+                        const double *gut = ga + ((size_t)u * ncas + t) * nvirt + (a + 1);
+                        for (int k = 0; k < nb_hi; k++)
+                            dst[k] = gtu[k] - gut[k];
                     }
-                    xms_accum_heff(nstates, vm, dn, shift_r, shift_i, h2);
+                }
+                bk->bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nsd, nb_hi, nc2,
+                    1.0, ann2, nc2, gmat, nb_hi, 0.0, vmat, nb_hi);
+                for (int b = a + 1; b < nvirt; b++) {
+                    const int kb = b - a - 1;
+                    const double de_ext = eps[voff + a] + eps[voff + b];
+                    for (int kap = 0; kap < ndet_m; kap++) {
+                        for (int N = 0; N < nstates; N++)
+                            dn[N] = de_ext + fdet[kap] - e0_act[N];
+                        for (int M = 0; M < nstates; M++)
+                            vm[M] = vmat[((size_t)M * ndet_m + kap) * nb_hi + kb];
+                        xms_accum_heff(nstates, vm, dn, shift_r, shift_i, h2_loc);
+                    }
                 }
             }
+            gdft_arena_free(tmk);
         }
+        gdft_blas_clamp_leave(bk->bl);
         gdft_arena_free(mk2);
+        if (atomic_load_explicit(&oom, memory_order_relaxed)) { gdft_arena_free(mk); return -1; }
     }
+    for (int tid = 0; tid < bk->nthreads; tid++)
+        for (int k = 0; k < nstates * nstates; k++)
+            h2[k] += h2_thr[(size_t)tid * nstates * nstates + k];
     gdft_arena_free(mk);
+    return 0;
 }
 
-/* Class A: core-core -> act-act (particle-hole dual of Class E). */
-static void xms_class_a(int nmo, int ncore, int ncas, int nfit, int nstates,
+/* Class A: core-core -> act-act (particle-hole dual of Class E) via BLAS-3 dgemm + OpenMP. */
+static int xms_class_a(int nmo, int ncore, int ncas, int nfit, int nstates,
     int na, int nb, int nsa, int nsb, const uint32_t *astr, const uint32_t *bstr,
     const xms_bblk *bk, const double *eps, const double *e0_act, const double *ci_rot,
     double shift_r, double shift_i, double *h2) {
     (void)nmo;
     if (ncore <= 0 || ncas <= 0)
-        return;
+        return 0;
     const int nc2 = ncas * ncas;
     const gdft_mark mk = gdft_arena_mark();
     uint32_t *s1 = gdft_take((size_t)_XMS_MAXSTR * sizeof(uint32_t));
     uint32_t *s2 = gdft_take((size_t)_XMS_MAXSTR * sizeof(uint32_t));
-    double *vm = gdft_take((size_t)nstates * sizeof(double));
-    double *dn = gdft_take((size_t)nstates * sizeof(double));
-    if (!s1 || !s2 || !vm || !dn) { gdft_arena_free(mk); return; }
+    double *h2_thr = gdft_take_zeros((size_t)bk->nthreads * (size_t)nstates * nstates * sizeof(double));
+    if (!s1 || !s2 || !h2_thr) { gdft_arena_free(mk); return -1; }
+    _Atomic int oom = 0;
     if (na + 1 <= ncas && nb + 1 <= ncas) {
         const int nsa_p = xms_gen_strings(ncas, na + 1, s1, _XMS_MAXSTR);
         const int nsb_p = xms_gen_strings(ncas, nb + 1, s2, _XMS_MAXSTR);
         const int ndet_p = nsa_p * nsb_p;
+        const int64_t nsd = (int64_t)nstates * ndet_p;
         const gdft_mark mk2 = gdft_arena_mark();
-        double *cre2 = gdft_take_zeros((size_t)nstates * ndet_p * nc2 * sizeof(double));
+        double *cre2 = gdft_take_zeros((size_t)nsd * nc2 * sizeof(double));
         double *fdet = gdft_take((size_t)ndet_p * sizeof(double));
-        if (!cre2 || !fdet) { gdft_arena_free(mk2); gdft_arena_free(mk); return; }
+        if (!cre2 || !fdet) { gdft_arena_free(mk2); gdft_arena_free(mk); return -1; }
         for (int ia = 0; ia < nsa_p; ia++)
             for (int ib = 0; ib < nsb_p; ib++)
                 fdet[ia * nsb_p + ib] = xms_det_fock(s1[ia], s2[ib], eps + ncore);
@@ -909,29 +999,52 @@ static void xms_class_a(int nmo, int ncore, int ncas, int nfit, int nstates,
                 }
             }
         }
-        double *g_ij = gdft_take((size_t)nc2 * sizeof(double));
-        if (!g_ij) { gdft_arena_free(mk2); gdft_arena_free(mk); return; }
-        for (int i = 0; i < ncore; i++) {
-            for (int j = 0; j < ncore; j++) {
+        gdft_blas_clamp_enter(bk->bl);
+#pragma omp parallel num_threads(bk->nthreads)
+        {
+#ifdef _OPENMP
+            const int tid = omp_get_thread_num();
+#else
+            const int tid = 0;
+#endif
+            double *h2_loc = h2_thr + (size_t)tid * nstates * nstates;
+            const gdft_mark tmk = gdft_arena_mark();
+            double *gi = gdft_take((size_t)nc2 * ncore * sizeof(double));
+            double *gmat = gdft_take((size_t)nc2 * ncore * sizeof(double));
+            double *vmat = gdft_take((size_t)nsd * ncore * sizeof(double));
+            double *vm = gdft_take((size_t)nstates * sizeof(double));
+            double *dn = gdft_take((size_t)nstates * sizeof(double));
+            const int ok = (gi && gmat && vmat && vm && dn);
+            if (!ok)
+                atomic_store_explicit(&oom, 1, memory_order_relaxed);
+#pragma omp for schedule(static)
+            for (int i = 0; i < ncore; i++) {
+                if (!ok) continue;
+                const double *ci = bk->ca + (int64_t)i * ncas * nfit;
+                bk->bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, ncas, (int64_t)ncore * ncas, nfit,
+                    1.0, ci, nfit, bk->ca, nfit, 0.0, gi, (int64_t)ncore * ncas);
                 for (int t = 0; t < ncas; t++)
                     for (int u = 0; u < ncas; u++)
-                        g_ij[t * ncas + u] = xms_dot_nfit(nfit, bk->ca + ((int64_t)i * ncas + t) * nfit, bk->ca + ((int64_t)j * ncas + u) * nfit);
-                const double de_ext = -eps[i] - eps[j];
-                for (int lam = 0; lam < ndet_p; lam++) {
-                    for (int N = 0; N < nstates; N++)
-                        dn[N] = de_ext + fdet[lam] - e0_act[N];
-                    for (int M = 0; M < nstates; M++) {
-                        const double *row = cre2 + (M * ndet_p + lam) * nc2;
-                        double s = 0.0;
-                        for (int tu = 0; tu < nc2; tu++)
-                            s += row[tu] * g_ij[tu];
-                        vm[M] = s;
+                        for (int j = 0; j < ncore; j++)
+                            gmat[(size_t)(t * ncas + u) * ncore + j] = gi[((size_t)t * ncore + j) * ncas + u];
+                bk->bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nsd, ncore, nc2,
+                    1.0, cre2, nc2, gmat, ncore, 0.0, vmat, ncore);
+                for (int j = 0; j < ncore; j++) {
+                    const double de_ext = -eps[i] - eps[j];
+                    for (int lam = 0; lam < ndet_p; lam++) {
+                        for (int N = 0; N < nstates; N++)
+                            dn[N] = de_ext + fdet[lam] - e0_act[N];
+                        for (int M = 0; M < nstates; M++)
+                            vm[M] = vmat[((size_t)M * ndet_p + lam) * ncore + j];
+                        xms_accum_heff(nstates, vm, dn, shift_r, shift_i, h2_loc);
                     }
-                    xms_accum_heff(nstates, vm, dn, shift_r, shift_i, h2);
                 }
             }
+            gdft_arena_free(tmk);
         }
+        gdft_blas_clamp_leave(bk->bl);
         gdft_arena_free(mk2);
+        if (atomic_load_explicit(&oom, memory_order_relaxed)) { gdft_arena_free(mk); return -1; }
     }
     for (int spin = 0; spin < 2; spin++) {
         const int nk = (spin == 0) ? (na + 2) : (nb + 2);
@@ -943,10 +1056,11 @@ static void xms_class_a(int nmo, int ncore, int ncas, int nfit, int nstates,
         const uint32_t *ap = (spin == 0) ? s1 : astr;
         const uint32_t *bp = (spin == 0) ? bstr : s1;
         const int ndet_p = nsa_p * nsb_p;
+        const int64_t nsd = (int64_t)nstates * ndet_p;
         const gdft_mark mk2 = gdft_arena_mark();
-        double *cre2 = gdft_take_zeros((size_t)nstates * ndet_p * nc2 * sizeof(double));
+        double *cre2 = gdft_take_zeros((size_t)nsd * nc2 * sizeof(double));
         double *fdet = gdft_take((size_t)ndet_p * sizeof(double));
-        if (!cre2 || !fdet) { gdft_arena_free(mk2); gdft_arena_free(mk); return; }
+        if (!cre2 || !fdet) { gdft_arena_free(mk2); gdft_arena_free(mk); return -1; }
         for (int ia = 0; ia < nsa_p; ia++)
             for (int ib = 0; ib < nsb_p; ib++)
                 fdet[ia * nsb_p + ib] = xms_det_fock(ap[ia], bp[ib], eps + ncore);
@@ -972,34 +1086,65 @@ static void xms_class_a(int nmo, int ncore, int ncas, int nfit, int nstates,
                 }
             }
         }
-        double *g_ij = gdft_take((size_t)nc2 * sizeof(double));
-        if (!g_ij) { gdft_arena_free(mk2); gdft_arena_free(mk); return; }
-        for (int i = 0; i < ncore; i++) {
-            for (int j = i + 1; j < ncore; j++) {
-                memset(g_ij, 0, (size_t)nc2 * sizeof(double));
-                for (int t = 0; t < ncas; t++)
-                    for (int u = t + 1; u < ncas; u++)
-                        g_ij[t * ncas + u] = xms_dot_nfit(nfit, bk->ca + ((int64_t)i * ncas + t) * nfit, bk->ca + ((int64_t)j * ncas + u) * nfit)
-                            - xms_dot_nfit(nfit, bk->ca + ((int64_t)j * ncas + t) * nfit, bk->ca + ((int64_t)i * ncas + u) * nfit);
-                const double de_ext = -eps[i] - eps[j];
-                for (int lam = 0; lam < ndet_p; lam++) {
-                    for (int N = 0; N < nstates; N++)
-                        dn[N] = de_ext + fdet[lam] - e0_act[N];
-                    for (int M = 0; M < nstates; M++) {
-                        const double *row = cre2 + (M * ndet_p + lam) * nc2;
-                        double s = 0.0;
-                        for (int t = 0; t < ncas; t++)
-                            for (int u = t + 1; u < ncas; u++)
-                                s += row[t * ncas + u] * g_ij[t * ncas + u];
-                        vm[M] = s;
+        gdft_blas_clamp_enter(bk->bl);
+#pragma omp parallel num_threads(bk->nthreads)
+        {
+#ifdef _OPENMP
+            const int tid = omp_get_thread_num();
+#else
+            const int tid = 0;
+#endif
+            double *h2_loc = h2_thr + (size_t)tid * nstates * nstates;
+            const gdft_mark tmk = gdft_arena_mark();
+            double *gi = gdft_take((size_t)nc2 * ncore * sizeof(double));
+            double *gmat = gdft_take((size_t)nc2 * ncore * sizeof(double));
+            double *vmat = gdft_take((size_t)nsd * ncore * sizeof(double));
+            double *vm = gdft_take((size_t)nstates * sizeof(double));
+            double *dn = gdft_take((size_t)nstates * sizeof(double));
+            const int ok = (gi && gmat && vmat && vm && dn);
+            if (!ok)
+                atomic_store_explicit(&oom, 1, memory_order_relaxed);
+#pragma omp for schedule(dynamic, 1)
+            for (int i = 0; i < ncore - 1; i++) {
+                if (!ok) continue;
+                const int nj_hi = ncore - i - 1;
+                const double *ci = bk->ca + (int64_t)i * ncas * nfit;
+                bk->bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, ncas, (int64_t)ncore * ncas, nfit,
+                    1.0, ci, nfit, bk->ca, nfit, 0.0, gi, (int64_t)ncore * ncas);
+                memset(gmat, 0, (size_t)nc2 * nj_hi * sizeof(double));
+                for (int t = 0; t < ncas; t++) {
+                    for (int u = t + 1; u < ncas; u++) {
+                        double *dst = gmat + (size_t)(t * ncas + u) * nj_hi;
+                        for (int j = i + 1; j < ncore; j++)
+                            dst[j - i - 1] = gi[((size_t)t * ncore + j) * ncas + u]
+                                - gi[((size_t)u * ncore + j) * ncas + t];
                     }
-                    xms_accum_heff(nstates, vm, dn, shift_r, shift_i, h2);
+                }
+                bk->bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nsd, nj_hi, nc2,
+                    1.0, cre2, nc2, gmat, nj_hi, 0.0, vmat, nj_hi);
+                for (int j = i + 1; j < ncore; j++) {
+                    const int kj = j - i - 1;
+                    const double de_ext = -eps[i] - eps[j];
+                    for (int lam = 0; lam < ndet_p; lam++) {
+                        for (int N = 0; N < nstates; N++)
+                            dn[N] = de_ext + fdet[lam] - e0_act[N];
+                        for (int M = 0; M < nstates; M++)
+                            vm[M] = vmat[((size_t)M * ndet_p + lam) * nj_hi + kj];
+                        xms_accum_heff(nstates, vm, dn, shift_r, shift_i, h2_loc);
+                    }
                 }
             }
+            gdft_arena_free(tmk);
         }
+        gdft_blas_clamp_leave(bk->bl);
         gdft_arena_free(mk2);
+        if (atomic_load_explicit(&oom, memory_order_relaxed)) { gdft_arena_free(mk); return -1; }
     }
+    for (int tid = 0; tid < bk->nthreads; tid++)
+        for (int k = 0; k < nstates * nstates; k++)
+            h2[k] += h2_thr[(size_t)tid * nstates * nstates + k];
     gdft_arena_free(mk);
+    return 0;
 }
 
 /* Class C: active -> virtual (singles and semi-internal doubles, 0h 1p). */
@@ -1207,101 +1352,124 @@ static void xms_class_b(int nmo, int ncore, int ncas, int nfit, int nstates,
     gdft_arena_free(mk);
 }
 
-/* Class D: core -> virtual with active rearrangement (same-spin and spin-flip, 1h 1p). */
-static void xms_class_d(int nmo, int ncore, int ncas, int nvirt, int nfit, int nstates,
+/* Class D: core -> virtual with active rearrangement via BLAS-3 dgemm + OpenMP. */
+static int xms_class_d(int nmo, int ncore, int ncas, int nvirt, int nfit, int nstates,
     int na, int nb, int nsa, int nsb, const uint32_t *astr, const uint32_t *bstr,
     const double *f_core, const xms_bblk *bk, const double *eps, const double *e0_act,
     const double *ci_rot, double shift_r, double shift_i, double *h2) {
     if (ncore <= 0 || nvirt <= 0)
-        return;
-    const int voff = ncore + ncas;
-    const int ndet = nsa * nsb;
-    const int nc2 = ncas * ncas;
+        return 0;
+    const int voff = ncore + ncas, ndet = nsa * nsb, nc2 = ncas * ncas;
     const gdft_mark mk = gdft_arena_mark();
-    double *vm = gdft_take((size_t)nstates * sizeof(double));
-    double *dn = gdft_take((size_t)nstates * sizeof(double));
     double *fdet = gdft_take((size_t)ndet * sizeof(double));
-    double *j_tu = gdft_take((size_t)(nc2 > 0 ? nc2 : 1) * sizeof(double));
-    double *k_tu = gdft_take((size_t)(nc2 > 0 ? nc2 : 1) * sizeof(double));
-    if (!vm || !dn || !fdet || !j_tu || !k_tu) { gdft_arena_free(mk); return; }
+    double *h2_thr = gdft_take_zeros((size_t)bk->nthreads * (size_t)nstates * nstates * sizeof(double));
+    if (!fdet || !h2_thr) { gdft_arena_free(mk); return -1; }
     for (int ia = 0; ia < nsa; ia++)
         for (int ib = 0; ib < nsb; ib++)
             fdet[ia * nsb + ib] = xms_det_fock(astr[ia], bstr[ib], eps + ncore);
-    /* Same-spin core i -> virt a */
-    for (int i = 0; i < ncore; i++) {
-        for (int a = 0; a < nvirt; a++) {
-            const double fai = f_core[(voff + a) * nmo + i];
-            for (int t = 0; t < ncas; t++) {
-                for (int u = 0; u < ncas; u++) {
-                    j_tu[t * ncas + u] = xms_dot_nfit(nfit, bk->cv + ((int64_t)i * nvirt + a) * nfit, bk->aa + ((int64_t)t * ncas + u) * nfit);
-                    k_tu[t * ncas + u] = xms_dot_nfit(nfit, bk->av + ((int64_t)u * nvirt + a) * nfit, bk->ca + ((int64_t)i * ncas + t) * nfit);
-                }
+    _Atomic int oom = 0;
+    gdft_blas_clamp_enter(bk->bl);
+#pragma omp parallel num_threads(bk->nthreads)
+    {
+#ifdef _OPENMP
+        const int tid = omp_get_thread_num();
+#else
+        const int tid = 0;
+#endif
+        double *h2_loc = h2_thr + (size_t)tid * nstates * nstates;
+        const gdft_mark tmk = gdft_arena_mark();
+        const size_t nja = (nc2 > 0) ? (size_t)nvirt * nc2 : 1u;
+        double *j_all = gdft_take(nja * sizeof(double));
+        double *k_all = gdft_take(nja * sizeof(double));
+        double *k_tu = gdft_take((size_t)(nc2 > 0 ? nc2 : 1) * sizeof(double));
+        double *vm = gdft_take((size_t)nstates * sizeof(double));
+        double *dn = gdft_take((size_t)nstates * sizeof(double));
+        const int ok = (j_all && k_all && k_tu && vm && dn);
+        if (!ok)
+            atomic_store_explicit(&oom, 1, memory_order_relaxed);
+#pragma omp for schedule(static)
+        for (int i = 0; i < ncore; i++) {
+            if (!ok) continue;
+            if (ncas > 0) {
+                const double *cvi = bk->cv + (int64_t)i * nvirt * nfit;
+                const double *cai = bk->ca + (int64_t)i * ncas * nfit;
+                bk->bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, nvirt, nc2, nfit,
+                    1.0, cvi, nfit, bk->aa, nfit, 0.0, j_all, nc2);
+                bk->bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, ncas, (int64_t)ncas * nvirt, nfit,
+                    1.0, cai, nfit, bk->av, nfit, 0.0, k_all, (int64_t)ncas * nvirt);
             }
-            const double de_ext = eps[voff + a] - eps[i];
-            for (int spin = 0; spin < 2; spin++) {
-                for (int ia = 0; ia < nsa; ia++) {
-                    for (int ib = 0; ib < nsb; ib++) {
-                        const uint32_t ls = (spin == 0) ? astr[ia] : bstr[ib];
-                        const uint32_t lo = (spin == 0) ? bstr[ib] : astr[ia];
-                        const int lam = ia * nsb + ib;
-                        double f_diag = fai;
-                        for (uint32_t s = ls; s; s &= s - 1u) {
-                            const int t = xms_ctz(s);
-                            f_diag += j_tu[t * ncas + t] - k_tu[t * ncas + t];
-                        }
-                        for (uint32_t s = lo; s; s &= s - 1u) {
-                            const int t = xms_ctz(s);
-                            f_diag += j_tu[t * ncas + t];
-                        }
-                        const double *cl = ci_rot + lam * nstates;
-                        for (int M = 0; M < nstates; M++)
-                            vm[M] = f_diag * cl[M];
-                        /* Single excitation in same spin: t -> u (u in ls, t not in ls) */
-                        for (uint32_t s = ls; s; s &= s - 1u) {
-                            const int u = xms_ctz(s);
-                            const uint32_t rem = ls ^ (1u << u);
-                            for (int t = 0; t < ncas; t++) {
-                                if (t == u || (rem & (1u << t)))
-                                    continue;
-                                const uint32_t js = rem | (1u << t);
-                                const int idx = (spin == 0) ? (xms_str_index(astr, nsa, js) * nsb + ib)
-                                                            : (ia * nsb + xms_str_index(bstr, nsb, js));
-                                const double sgn = xms_parity_between(js, t, u);
-                                const double elem = sgn * (j_tu[u * ncas + t] - k_tu[u * ncas + t]);
-                                const double *cj = ci_rot + idx * nstates;
-                                for (int M = 0; M < nstates; M++)
-                                    vm[M] += elem * cj[M];
+            for (int a = 0; a < nvirt; a++) {
+                const double fai = f_core[(voff + a) * nmo + i];
+                const double *j_tu = j_all + (size_t)a * nc2;
+                for (int t = 0; t < ncas; t++)
+                    for (int u = 0; u < ncas; u++)
+                        k_tu[t * ncas + u] = k_all[((size_t)t * ncas + u) * nvirt + a];
+                const double de_ext = eps[voff + a] - eps[i];
+                for (int spin = 0; spin < 2; spin++) {
+                    for (int ia = 0; ia < nsa; ia++) {
+                        for (int ib = 0; ib < nsb; ib++) {
+                            const uint32_t ls = (spin == 0) ? astr[ia] : bstr[ib];
+                            const uint32_t lo = (spin == 0) ? bstr[ib] : astr[ia];
+                            const int lam = ia * nsb + ib;
+                            double f_diag = fai;
+                            for (uint32_t s = ls; s; s &= s - 1u) {
+                                const int t = xms_ctz(s);
+                                f_diag += j_tu[t * ncas + t] - k_tu[t * ncas + t];
                             }
-                        }
-                        /* Single excitation in opposite spin: t -> u */
-                        for (uint32_t s = lo; s; s &= s - 1u) {
-                            const int u = xms_ctz(s);
-                            const uint32_t rem = lo ^ (1u << u);
-                            for (int t = 0; t < ncas; t++) {
-                                if (t == u || (rem & (1u << t)))
-                                    continue;
-                                const uint32_t jo = rem | (1u << t);
-                                const int idx = (spin == 0) ? (ia * nsb + xms_str_index(bstr, nsb, jo))
-                                                            : (xms_str_index(astr, nsa, jo) * nsb + ib);
-                                const double sgn = xms_parity_between(jo, t, u);
-                                const double elem = sgn * j_tu[u * ncas + t];
-                                const double *cj = ci_rot + idx * nstates;
-                                for (int M = 0; M < nstates; M++)
-                                    vm[M] += elem * cj[M];
+                            for (uint32_t s = lo; s; s &= s - 1u) {
+                                const int t = xms_ctz(s);
+                                f_diag += j_tu[t * ncas + t];
                             }
+                            const double *cl = ci_rot + lam * nstates;
+                            for (int M = 0; M < nstates; M++)
+                                vm[M] = f_diag * cl[M];
+                            for (uint32_t s = ls; s; s &= s - 1u) {
+                                const int u = xms_ctz(s);
+                                const uint32_t rem = ls ^ (1u << u);
+                                for (int t = 0; t < ncas; t++) {
+                                    if (t == u || (rem & (1u << t)))
+                                        continue;
+                                    const uint32_t js = rem | (1u << t);
+                                    const int idx = (spin == 0) ? (xms_str_index(astr, nsa, js) * nsb + ib)
+                                                                : (ia * nsb + xms_str_index(bstr, nsb, js));
+                                    const double sgn = xms_parity_between(js, t, u);
+                                    const double elem = sgn * (j_tu[u * ncas + t] - k_tu[u * ncas + t]);
+                                    const double *cj = ci_rot + idx * nstates;
+                                    for (int M = 0; M < nstates; M++)
+                                        vm[M] += elem * cj[M];
+                                }
+                            }
+                            for (uint32_t s = lo; s; s &= s - 1u) {
+                                const int u = xms_ctz(s);
+                                const uint32_t rem = lo ^ (1u << u);
+                                for (int t = 0; t < ncas; t++) {
+                                    if (t == u || (rem & (1u << t)))
+                                        continue;
+                                    const uint32_t jo = rem | (1u << t);
+                                    const int idx = (spin == 0) ? (ia * nsb + xms_str_index(bstr, nsb, jo))
+                                                                : (xms_str_index(astr, nsa, jo) * nsb + ib);
+                                    const double sgn = xms_parity_between(jo, t, u);
+                                    const double elem = sgn * j_tu[u * ncas + t];
+                                    const double *cj = ci_rot + idx * nstates;
+                                    for (int M = 0; M < nstates; M++)
+                                        vm[M] += elem * cj[M];
+                                }
+                            }
+                            for (int N = 0; N < nstates; N++)
+                                dn[N] = de_ext + fdet[lam] - e0_act[N];
+                            xms_accum_heff(nstates, vm, dn, shift_r, shift_i, h2_loc);
                         }
-                        for (int N = 0; N < nstates; N++)
-                            dn[N] = de_ext + fdet[lam] - e0_act[N];
-                        xms_accum_heff(nstates, vm, dn, shift_r, shift_i, h2);
                     }
                 }
             }
         }
+        gdft_arena_free(tmk);
     }
-    /* Spin-flip core i_beta -> virt a_alpha (active: na-1, nb+1) and i_alpha -> a_beta (active: na+1, nb-1) */
+    gdft_blas_clamp_leave(bk->bl);
+    if (atomic_load_explicit(&oom, memory_order_relaxed)) { gdft_arena_free(mk); return -1; }
     uint32_t *sa_sf = gdft_take((size_t)_XMS_MAXSTR * sizeof(uint32_t));
     uint32_t *sb_sf = gdft_take((size_t)_XMS_MAXSTR * sizeof(uint32_t));
-    if (!sa_sf || !sb_sf) { gdft_arena_free(mk); return; }
+    if (!sa_sf || !sb_sf) { gdft_arena_free(mk); return -1; }
     for (int sf = 0; sf < 2; sf++) {
         const int na_new = (sf == 0) ? (na - 1) : (na + 1);
         const int nb_new = (sf == 0) ? (nb + 1) : (nb - 1);
@@ -1310,10 +1478,11 @@ static void xms_class_d(int nmo, int ncore, int ncas, int nvirt, int nfit, int n
         const int nsa_s = xms_gen_strings(ncas, na_new, sa_sf, _XMS_MAXSTR);
         const int nsb_s = xms_gen_strings(ncas, nb_new, sb_sf, _XMS_MAXSTR);
         const int ndet_s = nsa_s * nsb_s;
+        const int64_t nsd = (int64_t)nstates * ndet_s;
         const gdft_mark mk2 = gdft_arena_mark();
-        double *sf_tens = gdft_take_zeros((size_t)nstates * ndet_s * nc2 * sizeof(double));
+        double *sf_tens = gdft_take_zeros((size_t)nsd * nc2 * sizeof(double));
         double *fdet_s = gdft_take((size_t)ndet_s * sizeof(double));
-        if (!sf_tens || !fdet_s) { gdft_arena_free(mk2); continue; }
+        if (!sf_tens || !fdet_s) { gdft_arena_free(mk2); gdft_arena_free(mk); return -1; }
         for (int ia = 0; ia < nsa_s; ia++)
             for (int ib = 0; ib < nsb_s; ib++)
                 fdet_s[ia * nsb_s + ib] = xms_det_fock(sa_sf[ia], sb_sf[ib], eps + ncore);
@@ -1322,14 +1491,12 @@ static void xms_class_d(int nmo, int ncore, int ncas, int nvirt, int nfit, int n
                 const uint32_t sa = astr[ia], sb = bstr[ib];
                 const double *c = ci_rot + (ia * nsb + ib) * nstates;
                 if (sf == 0) {
-                    /* Remove t_alpha, add u_beta */
                     for (uint32_t s = sa; s; s &= s - 1u) {
                         const int t = xms_ctz(s);
                         const int ia2 = xms_str_index(sa_sf, nsa_s, sa ^ (1u << t));
                         const double sgna = xms_parity_single(sa, t);
                         for (int u = 0; u < ncas; u++) {
-                            if (sb & (1u << u))
-                                continue;
+                            if (sb & (1u << u)) continue;
                             const int ib2 = xms_str_index(sb_sf, nsb_s, sb | (1u << u));
                             const double sgn = sgna * xms_parity_single(sb, u);
                             const int idx = ia2 * nsb_s + ib2;
@@ -1338,14 +1505,12 @@ static void xms_class_d(int nmo, int ncore, int ncas, int nvirt, int nfit, int n
                         }
                     }
                 } else {
-                    /* Remove t_beta, add u_alpha */
                     for (uint32_t s = sb; s; s &= s - 1u) {
                         const int t = xms_ctz(s);
                         const int ib2 = xms_str_index(sb_sf, nsb_s, sb ^ (1u << t));
                         const double sgnb = xms_parity_single(sb, t);
                         for (int u = 0; u < ncas; u++) {
-                            if (sa & (1u << u))
-                                continue;
+                            if (sa & (1u << u)) continue;
                             const int ia2 = xms_str_index(sa_sf, nsa_s, sa | (1u << u));
                             const double sgn = sgnb * xms_parity_single(sa, u);
                             const int idx = ia2 * nsb_s + ib2;
@@ -1356,29 +1521,58 @@ static void xms_class_d(int nmo, int ncore, int ncas, int nvirt, int nfit, int n
                 }
             }
         }
-        for (int i = 0; i < ncore; i++) {
-            for (int a = 0; a < nvirt; a++) {
+        gdft_blas_clamp_enter(bk->bl);
+#pragma omp parallel num_threads(bk->nthreads)
+        {
+#ifdef _OPENMP
+            const int tid = omp_get_thread_num();
+#else
+            const int tid = 0;
+#endif
+            double *h2_loc = h2_thr + (size_t)tid * nstates * nstates;
+            const gdft_mark tmk = gdft_arena_mark();
+            double *k_all = gdft_take((size_t)nc2 * nvirt * sizeof(double));
+            double *gmat = gdft_take((size_t)nc2 * nvirt * sizeof(double));
+            double *vmat = gdft_take((size_t)nsd * nvirt * sizeof(double));
+            double *vm = gdft_take((size_t)nstates * sizeof(double));
+            double *dn = gdft_take((size_t)nstates * sizeof(double));
+            const int ok = (k_all && gmat && vmat && vm && dn);
+            if (!ok)
+                atomic_store_explicit(&oom, 1, memory_order_relaxed);
+#pragma omp for schedule(static)
+            for (int i = 0; i < ncore; i++) {
+                if (!ok) continue;
+                const double *cai = bk->ca + (int64_t)i * ncas * nfit;
+                bk->bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, ncas, (int64_t)ncas * nvirt, nfit,
+                    1.0, cai, nfit, bk->av, nfit, 0.0, k_all, (int64_t)ncas * nvirt);
                 for (int t = 0; t < ncas; t++)
                     for (int u = 0; u < ncas; u++)
-                        k_tu[t * ncas + u] = xms_dot_nfit(nfit, bk->av + ((int64_t)t * nvirt + a) * nfit, bk->ca + ((int64_t)i * ncas + u) * nfit);
-                const double de_ext = eps[voff + a] - eps[i];
-                for (int idx = 0; idx < ndet_s; idx++) {
-                    for (int N = 0; N < nstates; N++)
-                        dn[N] = de_ext + fdet_s[idx] - e0_act[N];
-                    for (int M = 0; M < nstates; M++) {
-                        const double *row = sf_tens + (M * ndet_s + idx) * nc2;
-                        double s = 0.0;
-                        for (int tu = 0; tu < nc2; tu++)
-                            s += row[tu] * k_tu[tu];
-                        vm[M] = s;
+                        memcpy(gmat + (size_t)(t * ncas + u) * nvirt,
+                            k_all + ((size_t)u * ncas + t) * nvirt, (size_t)nvirt * sizeof(double));
+                bk->bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nsd, nvirt, nc2,
+                    1.0, sf_tens, nc2, gmat, nvirt, 0.0, vmat, nvirt);
+                for (int a = 0; a < nvirt; a++) {
+                    const double de_ext = eps[voff + a] - eps[i];
+                    for (int idx = 0; idx < ndet_s; idx++) {
+                        for (int N = 0; N < nstates; N++)
+                            dn[N] = de_ext + fdet_s[idx] - e0_act[N];
+                        for (int M = 0; M < nstates; M++)
+                            vm[M] = vmat[((size_t)M * ndet_s + idx) * nvirt + a];
+                        xms_accum_heff(nstates, vm, dn, shift_r, shift_i, h2_loc);
                     }
-                    xms_accum_heff(nstates, vm, dn, shift_r, shift_i, h2);
                 }
             }
+            gdft_arena_free(tmk);
         }
+        gdft_blas_clamp_leave(bk->bl);
         gdft_arena_free(mk2);
+        if (atomic_load_explicit(&oom, memory_order_relaxed)) { gdft_arena_free(mk); return -1; }
     }
+    for (int tid = 0; tid < bk->nthreads; tid++)
+        for (int k = 0; k < nstates * nstates; k++)
+            h2[k] += h2_thr[(size_t)tid * nstates * nstates + k];
     gdft_arena_free(mk);
+    return 0;
 }
 
 void gdft_xms_caspt2_cfg_init(gdft_xms_caspt2_cfg *cfg) {
@@ -1658,20 +1852,23 @@ int gdft_xms_caspt2_run(const gdft_xms_caspt2_cfg *cfg, gdft_xms_caspt2_res *out
         if (xms_class_h(&bk, nstates, eps, cfg->shift_real, cfg->shift_imag, h2) != 0
             || xms_class_g(&bk, nstates, na, nb, nsa, nsb, astr, bstr, eps, e0_act, ci_rot, cfg->shift_real, cfg->shift_imag, h2) != 0
             || xms_class_f(nmo, ncore, ncas, nvirt, nfit, nstates, na, nb, nsa, nsb, astr, bstr,
+                &bk, eps, e0_act, ci_rot, cfg->shift_real, cfg->shift_imag, h2) != 0
+            || xms_class_e(nmo, ncore, ncas, nvirt, nfit, nstates, na, nb, nsa, nsb, astr, bstr,
+                &bk, eps, e0_act, ci_rot, cfg->shift_real, cfg->shift_imag, h2) != 0
+            || xms_class_a(nmo, ncore, ncas, nfit, nstates, na, nb, nsa, nsb, astr, bstr,
                 &bk, eps, e0_act, ci_rot, cfg->shift_real, cfg->shift_imag, h2) != 0) {
             gdft_arena_free(mk);
             return -1;
         }
-        xms_class_e(nmo, ncore, ncas, nvirt, nfit, nstates, na, nb, nsa, nsb, astr, bstr,
-            &bk, eps, e0_act, ci_rot, cfg->shift_real, cfg->shift_imag, h2);
-        xms_class_a(nmo, ncore, ncas, nfit, nstates, na, nb, nsa, nsb, astr, bstr,
-            &bk, eps, e0_act, ci_rot, cfg->shift_real, cfg->shift_imag, h2);
         xms_class_c(nmo, ncore, ncas, nvirt, nfit, nstates, na, nb, nsa, nsb, astr, bstr,
             f_core, &bk, eps, e0_act, ci_rot, cfg->shift_real, cfg->shift_imag, h2);
         xms_class_b(nmo, ncore, ncas, nfit, nstates, na, nb, nsa, nsb, astr, bstr,
             f_core, &bk, eps, e0_act, ci_rot, cfg->shift_real, cfg->shift_imag, h2);
-        xms_class_d(nmo, ncore, ncas, nvirt, nfit, nstates, na, nb, nsa, nsb, astr, bstr,
-            f_core, &bk, eps, e0_act, ci_rot, cfg->shift_real, cfg->shift_imag, h2);
+        if (xms_class_d(nmo, ncore, ncas, nvirt, nfit, nstates, na, nb, nsa, nsb, astr, bstr,
+                f_core, &bk, eps, e0_act, ci_rot, cfg->shift_real, cfg->shift_imag, h2) != 0) {
+            gdft_arena_free(mk);
+            return -1;
+        }
     }
 
     double *heff = gdft_take((size_t)nstates * nstates * sizeof(double));
