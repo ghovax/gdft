@@ -11,9 +11,9 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 
 from . import _ffi as ffi
+from . import _units
 from ._bridge import require_lib_gdft
 from ._intor import default_blas_ptr, get_blas_ptr
-from ._units import AU_DEBYE as DEBYE_PER_AU
 from .errors import GDFTError, GDFTValidationError
 from .gto import Mole
 
@@ -163,16 +163,15 @@ class PM7:
         """Return the converged PM7 total electronic energy in Hartree."""
         return self.e_tot
 
-    def dip_moment(self, unit: str = "Debye") -> np.ndarray:
+    def dip_moment(self, unit: Any = "Debye") -> np.ndarray:
         """Return the PM7 molecular dipole moment vector in ``unit`` (``"Debye"`` default or ``"AU"``)."""
         if self._dip_debye is None:
             raise GDFTValidationError("PM7 has not been run yet", code=ffi.GDFT_ERR_STATE, field="pm7")
-        u = unit.strip().lower()
-        if u in ("debye", "d"):
-            return self._dip_debye.copy()
-        if u in ("au", "a.u."):
-            return self._dip_debye / DEBYE_PER_AU
-        raise GDFTValidationError(f"unknown dipole unit '{unit}'", code=ffi.GDFT_ERR_PARAM, field="unit")
+        try:
+            dip_au = _units.to_au_dipole(self._dip_debye, "Debye")
+            return np.asarray(_units.from_au_dipole(dip_au, unit), dtype=np.float64)
+        except ValueError as exc:
+            raise GDFTValidationError(f"unknown dipole unit '{unit}'", code=ffi.GDFT_ERR_PARAM, field="unit") from exc
 
     def nuc_grad_method(self) -> _PM7Gradients:
         """Return an analytic nuclear gradient driver for this PM7 calculation."""
@@ -514,16 +513,14 @@ class GFN2XTB:
             raise GDFTValidationError("GFN2XTB has not been run yet", code=ffi.GDFT_ERR_STATE, field="xtb")
         return self.charges.copy()
 
-    def dip_moment(self, unit: str = "Debye") -> np.ndarray:
+    def dip_moment(self, unit: Any = "Debye") -> np.ndarray:
         """Return the molecular dipole moment in ``"Debye"`` or atomic units."""
         if self._dip_au is None:
             raise GDFTValidationError("GFN2XTB has not been run yet", code=ffi.GDFT_ERR_STATE, field="xtb")
-        u = unit.strip().lower()
-        if u in ("debye", "d"):
-            return self._dip_au * DEBYE_PER_AU
-        if u in ("au", "a.u."):
-            return self._dip_au.copy()
-        raise GDFTValidationError(f"unknown dipole unit '{unit}'", code=ffi.GDFT_ERR_PARAM, field="unit")
+        try:
+            return np.asarray(_units.from_au_dipole(self._dip_au, unit), dtype=np.float64)
+        except ValueError as exc:
+            raise GDFTValidationError(f"unknown dipole unit '{unit}'", code=ffi.GDFT_ERR_PARAM, field="unit") from exc
 
     def nuc_grad_method(self) -> _GFN2XTBGradients:
         """Return an analytic nuclear gradient driver for this GFN2-xTB object."""

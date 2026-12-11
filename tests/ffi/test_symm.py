@@ -11,13 +11,12 @@ from gdft import dft as gdft_dft
 from gdft import gto as gdft_gto
 from gdft import scf as gdft_scf
 from gdft import symm as gdft_symm
+from gdft._units import BOHR_PER_ANG as _BOHR_PER_ANG
 from gdft.errors import GDFTValidationError
 from pyscf import dft as pyscf_dft
 from pyscf import gto as pyscf_gto
 from pyscf import scf as pyscf_scf
 from pyscf import symm as pyscf_symm
-
-_BOHR_PER_ANG = 1.0 / 0.529177210903
 
 
 def _ring(

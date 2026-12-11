@@ -13,45 +13,34 @@ from typing import Any
 import numpy as np
 
 from . import _ffi as ffi
+from . import _units
 from ._bridge import (
     copy_double_ptr,
     require_lib_gdft,
 )
 from ._intor import get_blas_ptr
+from ._units import AMU_KG as _AMU_TO_KG
 from ._units import AMU_ME as _AMU_TO_AU
+from ._units import ATM_PA as _ATM_TO_PA
 from ._units import AU_KELVIN as _AU_KELVIN
 from ._units import BOHR as _BOHR_ANG
 from ._units import HARTREE_CM as CM_PER_HARTREE
 from ._units import HARTREE_J as _HARTREE_TO_J
+from ._units import KB_SI as _KB_SI
+from ._units import PLANCK_SI as _PLANCK_SI
 from ._units import bohr_value as _bohr_value
-from ._units import is_pint_quantity as _is_pint_quantity
-from ._units import kelvin_value as _kelvin_value
+from ._units import to_atm as _atm_value
+from ._units import to_kelvin as _kelvin_value
+from ._units import to_pascal as _pascal_value
 from .errors import GDFTValidationError, check_rc
 from .gto import Mole
 from .scf import _SCFBase
 
 _KB_AU = 1.0 / _AU_KELVIN
 _BOHR_TO_M = _BOHR_ANG * 1e-10
-_AMU_TO_KG = 1.66053906660e-27
-_PLANCK_SI = 6.62607015e-34
-_KB_SI = 1.380649e-23
 _HZ_PER_HARTREE = _HARTREE_TO_J / _PLANCK_SI
 _DYNE_PER_AU = (_HARTREE_TO_J / (_BOHR_TO_M * _BOHR_TO_M)) * 1e-2  # mDyne / Angstrom
 _GHZ_PER_AU_ROT = _HZ_PER_HARTREE * 1e-9
-
-
-def _atm_value(val: Any) -> float:
-    """Convert a scalar or duck-typed ``pint.Quantity`` pressure into float64 atm."""
-    if _is_pint_quantity(val):
-        return float(val.to("atm").magnitude)
-    return float(val)
-
-
-def _pascal_value(val: Any) -> float:
-    """Convert a scalar or duck-typed ``pint.Quantity`` pressure into float64 Pa."""
-    if _is_pint_quantity(val):
-        return float(val.to("pascal").magnitude)
-    return float(val)
 
 
 class Hessian:
@@ -189,29 +178,16 @@ def _rotation_const(
     )
     if rc != 0:
         return np.zeros(3, dtype=np.float64)
-    # Convert amu * bohr^2 to rotational constant B = h / (8 * pi^2 * I)
-    # 1 amu * bohr^2 in kg * m^2: AMU_KG * BOHR_M^2
-    amu_kg = 1.66053906660e-27
-    bohr_m = 5.29177210903e-11
-    h_planck = 6.62607015e-34
-    c_light = 299792458.0
-    i_si = moments * (amu_kg * bohr_m * bohr_m)
-    u = unit.strip().lower()
+    # Rotational constant in atomic units (Hartree): B_au = 1 / (2 * I_au)
+    i_au = moments * _AMU_TO_AU
     with np.errstate(divide="ignore", invalid="ignore"):
-        if u == "ghz":
-            fac = h_planck / (8.0 * np.pi * np.pi) * 1e-9
-            rot = np.where(i_si > 1e-50, fac / i_si, np.inf)
-        elif u in ("cm-1", "cm^-1", "wavenumber"):
-            fac = h_planck / (8.0 * np.pi * np.pi * c_light * 100.0)
-            rot = np.where(i_si > 1e-50, fac / i_si, np.inf)
-        elif u in ("au", "hartree", "eh"):
-            # B in Hartree = 1 / (2 * I_au) where I_au = moments * AMU_ME
-            i_au = moments * 1822.888486209
-            rot = np.where(i_au > 1e-12, 0.5 / i_au, np.inf)
-        else:
-            raise GDFTValidationError(
-                f"unsupported rotation_const unit '{unit}'", code=ffi.GDFT_ERR_PARAM, field="unit"
-            )
+        b_au = np.where(i_au > 1e-12, 0.5 / i_au, np.inf)
+    try:
+        rot = _units.from_hartree(b_au, unit)
+    except ValueError as exc:
+        raise GDFTValidationError(
+            f"unsupported rotation_const unit '{unit}'", code=ffi.GDFT_ERR_PARAM, field="unit"
+        ) from exc
     return np.ascontiguousarray(rot, dtype=np.float64)
 
 
@@ -364,7 +340,7 @@ def _thermo_dict(
     if isinstance(model, Hessian) and freq_au is None:
         return {
             "temperature": (model.temp_k, "K"),
-            "pressure": (model.press_atm * 101325.0, "Pa"),
+            "pressure": (model.press_atm * _ATM_TO_PA, "Pa"),
             "E0": (model.e_tot, "Eh"),
             "ZPE": (model.zpe, "Eh"),
             "E_0K": (model.e_tot + model.zpe, "Eh"),

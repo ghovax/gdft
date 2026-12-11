@@ -14,9 +14,9 @@ from typing import Any
 import numpy as np
 
 from . import _ffi as ffi
+from . import _units
 from ._bridge import (
     ANG_PER_BOHR,
-    BOHR_PER_ANG,
     ELEMENTS,
     STANDARD_MASSES,
     SYMBOL_TO_Z,
@@ -62,14 +62,10 @@ def _parse_symbol(raw: str | int) -> tuple[int, int]:
 
 def _unit_scale_bohr(unit: Any) -> float:
     """Resolve a coordinate unit string or ``pint.Unit`` into a multiplicative scale to bohr."""
-    if not isinstance(unit, str) and hasattr(unit, "dimensionality"):
-        return float((1.0 * unit).to("bohr").magnitude)
-    u = str(unit).strip().lower()
-    if u in ("a", "ang", "angstrom", "angstroms"):
-        return BOHR_PER_ANG
-    if u in ("b", "bohr", "au", "a.u."):
-        return 1.0
-    raise GDFTValidationError(f"unknown coordinate unit '{unit}'", code=ffi.GDFT_ERR_PARAM, field="unit")
+    try:
+        return _units.bohr_scale(unit)
+    except ValueError as exc:
+        raise GDFTValidationError(f"unknown coordinate unit '{unit}'", code=ffi.GDFT_ERR_PARAM, field="unit") from exc
 
 
 def _parse_atoms(atom: Any, unit: Any) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
@@ -1033,14 +1029,12 @@ class Mole:
     def atom_coords(self, unit: Any = "Bohr") -> np.ndarray:
         """Return nuclear coordinates of shape ``(natm, 3)`` in ``unit`` (string or ``pint.Unit``)."""
         self._ensure_built()
-        if not isinstance(unit, str) and hasattr(unit, "dimensionality"):
-            return self._xyz_bohr / _unit_scale_bohr(unit)
-        u = str(unit).strip().lower()
-        if u in ("b", "bohr", "au", "a.u."):
-            return self._xyz_bohr.copy()
-        if u in ("a", "ang", "angstrom", "angstroms"):
-            return self._xyz_bohr * ANG_PER_BOHR
-        raise GDFTValidationError(f"unknown coordinate unit '{unit}'", code=ffi.GDFT_ERR_PARAM, field="unit")
+        try:
+            return np.asarray(_units.from_bohr(self._xyz_bohr, unit), dtype=np.float64)
+        except ValueError as exc:
+            raise GDFTValidationError(
+                f"unknown coordinate unit '{unit}'", code=ffi.GDFT_ERR_PARAM, field="unit"
+            ) from exc
 
     def atom_charges(self) -> np.ndarray:
         """Return effective nuclear charges ``(natm,)`` as ``int32`` (Z - ncore; 0 for ghost centers)."""
@@ -1053,7 +1047,7 @@ class Mole:
         self._ensure_built()
         return int(self.atom_charges()[atm_id])
 
-    def atom_coord(self, atm_id: int, unit: str = "Bohr") -> np.ndarray:
+    def atom_coord(self, atm_id: int, unit: Any = "Bohr") -> np.ndarray:
         """Return the 3D coordinate vector of atom ``atm_id`` in ``unit`` (``"Bohr"`` default)."""
         return self.atom_coords(unit=unit)[atm_id]
 
@@ -1104,7 +1098,7 @@ class Mole:
         mask = r > 0.0
         return float(np.sum((z[iu[0][mask]] * z[iu[1][mask]]) / r[mask]))
 
-    def set_geom_(self, atoms_or_coords: Any, unit: str | None = None, inplace: bool = True) -> Mole:
+    def set_geom_(self, atoms_or_coords: Any, unit: Any = None, inplace: bool = True) -> Mole:
         """Update nuclear geometry from ``atoms_or_coords`` in ``unit`` (in place if ``inplace=True``) and rebuild."""
         target = self if inplace else self.copy()
         u = unit if unit is not None else target.unit

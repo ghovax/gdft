@@ -10,29 +10,40 @@ from typing import Any
 import numpy as np
 
 from .. import _ffi as ffi
-from .._bridge import BOHR_PER_ANG
+from .. import _units
 from ..errors import GDFTValidationError
 from ..gto import Mole
 
 
-def _parse_lattice(a: Any, unit: str) -> np.ndarray:
-    scale = BOHR_PER_ANG if unit.strip().lower().startswith("a") else 1.0
-    if isinstance(a, str):
-        rows = [
-            [float(tok) for tok in line.replace(",", " ").split()]
-            for line in a.replace(";", "\n").splitlines()
-            if line.strip()
-        ]
-        arr = np.asarray(rows, dtype=np.float64)
+def _parse_lattice(a: Any, unit: Any) -> np.ndarray:
+    if _units.is_pint_quantity(a):
+        arr_bohr = np.asarray(_units.to_bohr(a), dtype=np.float64)
     else:
-        arr = np.asarray(a, dtype=np.float64)
-    if arr.ndim != 2 or arr.shape[1] != 3 or arr.shape[0] not in (1, 2, 3):
+        try:
+            scale = _units.bohr_scale(unit)
+        except ValueError as exc:
+            raise GDFTValidationError(
+                f"unknown lattice unit '{unit}'",
+                code=ffi.GDFT_ERR_PARAM,
+                field="unit",
+            ) from exc
+        if isinstance(a, str):
+            rows = [
+                [float(tok) for tok in line.replace(",", " ").split()]
+                for line in a.replace(";", "\n").splitlines()
+                if line.strip()
+            ]
+            arr = np.asarray(rows, dtype=np.float64)
+        else:
+            arr = np.asarray(a, dtype=np.float64)
+        arr_bohr = arr * scale
+    if arr_bohr.ndim != 2 or arr_bohr.shape[1] != 3 or arr_bohr.shape[0] not in (1, 2, 3):
         raise GDFTValidationError(
             "lattice vectors 'a' must have shape (1..3, 3)",
             code=ffi.GDFT_ERR_PARAM,
             field="a",
         )
-    return np.ascontiguousarray(arr * scale, dtype=np.float64)
+    return np.ascontiguousarray(arr_bohr, dtype=np.float64)
 
 
 class Cell(Mole):

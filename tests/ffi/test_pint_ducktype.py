@@ -9,21 +9,28 @@ import gdft
 import numpy as np
 import pint
 import pytest
-from gdft import hessian
+from gdft import _units, hessian, symm
+from gdft.errors import GDFTValidationError
+from gdft.pbc import gto as pbc_gto
 
 
-def test_no_internal_unit_registry() -> None:
-    """Verify ffi/python/gdft/ never imports pint or calls UnitRegistry."""
+def test_single_private_unit_registry() -> None:
+    """Verify pint and UnitRegistry live solely in private gdft._units (never exposed publicly)."""
     pkg_dir = pathlib.Path(gdft.__file__).resolve().parent
     for py_file in sorted(pkg_dir.rglob("*.py")):
         src = py_file.read_text(encoding="utf-8")
         tree = ast.parse(src, filename=str(py_file))
+        is_units_mod = py_file.name == "_units.py"
         for node in ast.walk(tree):
             if isinstance(node, ast.Import):
                 for alias in node.names:
-                    assert alias.name != "pint", f"forbidden pint import in {py_file}"
+                    if not is_units_mod:
+                        assert alias.name != "pint", (
+                            f"forbidden pint import in {py_file}"
+                        )
             elif isinstance(node, ast.ImportFrom):
-                assert node.module != "pint", f"forbidden pint import in {py_file}"
+                if not is_units_mod:
+                    assert node.module != "pint", f"forbidden pint import in {py_file}"
             elif isinstance(node, ast.Call):
                 fn = node.func
                 fname = (
@@ -33,9 +40,10 @@ def test_no_internal_unit_registry() -> None:
                     if isinstance(fn, ast.Attribute)
                     else ""
                 )
-                assert fname != "UnitRegistry", (
-                    f"forbidden UnitRegistry() call in {py_file}"
-                )
+                if not is_units_mod:
+                    assert fname != "UnitRegistry", (
+                        f"forbidden UnitRegistry() call in {py_file}"
+                    )
             elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 assert node.name not in ("from_au", "to_au"), (
                     f"forbidden {node.name} in {py_file}"
@@ -251,3 +259,192 @@ def test_independent_pint_registries() -> None:
     ).run()
     hess_raw = mf.Hessian(temp_k=298.15, press_atm=1.0).run()
     assert abs(hess_q.g_thermal - hess_raw.g_thermal) < 1e-12
+
+
+def test_pint_unit_conv() -> None:
+    """Verify _units pint-backed length, energy, dipole, quadrupole, temperature, and pressure conversions."""
+    ureg = pint.UnitRegistry()
+    ureg.enable_contexts("energy", "spectroscopy", "boltzmann", "chemistry")
+
+    # Length conversions across PySCF aliases and SI strings
+    val_bohr = 2.5
+    for u_str, u_pint in [
+        ("Bohr", "bohr"),
+        ("B", "bohr"),
+        ("AU", "bohr"),
+        ("Angstrom", "angstrom"),
+        ("A", "angstrom"),
+        ("nm", "nm"),
+        ("pm", "pm"),
+    ]:
+        expected = float(ureg.Quantity(val_bohr, "bohr").to(u_pint).magnitude)
+        got = float(_units.from_bohr(val_bohr, u_str))
+        assert abs(got - expected) < 1e-12
+        assert abs(float(_units.to_bohr(got, u_str)) - val_bohr) < 1e-12
+
+    # Energy conversions including kcal/mol, kJ/mol, eV, cm^-1, and complex arrays
+    e_ha = 0.75
+    for u_str, u_pint in [
+        ("Hartree", "hartree"),
+        ("Ha", "hartree"),
+        ("AU", "hartree"),
+        ("eV", "eV"),
+        ("ev", "eV"),
+        ("kcal/mol", "kcal/mol"),
+        ("kJ/mol", "kJ/mol"),
+        ("cm^-1", "cm^-1"),
+        ("cm-1", "cm^-1"),
+    ]:
+        expected = float(ureg.Quantity(e_ha, "hartree").to(u_pint).magnitude)
+        got = float(_units.from_hartree(e_ha, u_str))
+        assert abs(got - expected) / abs(expected) < 1e-12
+        assert abs(float(_units.to_hartree(got, u_str)) - e_ha) < 1e-12
+
+    # Complex array preservation (Wannier90 H(R))
+    z_ha = np.array([0.25 + 0.5j, -0.1 + 0.2j], dtype=np.complex128)
+    z_ev = _units.from_hartree(z_ha, "eV")
+    assert np.iscomplexobj(z_ev)
+    np.testing.assert_allclose(
+        _units.to_hartree(z_ev, "eV"), z_ha, rtol=1e-12, atol=1e-12
+    )
+
+    # User pint.Quantity with default registry (no contexts enabled) for kcal/mol and cm^-1
+    plain_ureg = pint.UnitRegistry()
+    q_ev = 27.211386245981 * plain_ureg.eV
+    assert abs(float(_units.to_hartree(q_ev)) - 1.0) < 1e-12
+    q_kcal = plain_ureg.Quantity(_units.HARTREE_KCAL, "kcal/mol")
+    assert abs(float(_units.to_hartree(q_kcal)) - 1.0) < 1e-12
+
+    # Dipole and quadrupole
+    d_au = 1.25
+    assert (
+        abs(float(_units.from_au_dipole(d_au, "Debye")) - d_au * _units.AU_DEBYE)
+        < 1e-12
+    )
+    assert abs(float(_units.from_au_dipole(d_au, "AU")) - d_au) < 1e-12
+    assert abs(float(_units.from_au_dipole(d_au, "e*bohr")) - d_au) < 1e-12
+    d_cm_expected = float(
+        ureg.Quantity(d_au, "elementary_charge * bohr").to("C * m").magnitude
+    )
+    assert abs(float(_units.from_au_dipole(d_au, "C*m")) - d_cm_expected) < 1e-35
+    assert (
+        abs(
+            float(_units.from_au_quadrupole(1.0, "DebyeAngstrom"))
+            - (_units.AU_DEBYE * _units.BOHR)
+        )
+        < 1e-12
+    )
+
+    # Temperature and pressure
+    assert abs(_units.to_kelvin(25.0, "degC") - 298.15) < 1e-12
+    assert abs(_units.to_kelvin(298.15, "K") - 298.15) < 1e-12
+    assert abs(_units.to_atm(1.01325, "bar") - 1.0) < 1e-12
+    assert abs(_units.to_atm(101325.0, "Pa") - 1.0) < 1e-12
+    assert abs(_units.to_pascal(1.0, "atm") - 101325.0) < 1e-12
+
+    # Invalid/incompatible units fail cleanly
+    with pytest.raises(ValueError):
+        _units.to_bohr(1.0, "not_a_unit")
+    with pytest.raises(ValueError):
+        _units.to_bohr(1.0, "eV")
+    with pytest.raises(ValueError):
+        _units.from_au_dipole(1.0, "nm")
+
+
+def test_public_apis_string_units() -> None:
+    """Verify Mole, SCF dipole/quadrupole, Hessian rotation_const, symm, and Cell accept pint string units."""
+    ureg = pint.UnitRegistry()
+    mol_ang = gdft.M(
+        atom="""
+            O 0.000000 0.000000 0.117300
+            H 0.000000 0.757200 -0.469200
+            H 0.000000 -0.757200 -0.469200
+        """,
+        basis="sto-3g",
+        unit="Angstrom",
+    )
+    coords_pm = mol_ang.atom_coords(unit="pm")
+    coords_nm = mol_ang.atom_coords(unit="nm")
+    np.testing.assert_allclose(
+        coords_pm, mol_ang.atom_coords(unit="Angstrom") * 100.0, rtol=1e-12, atol=1e-12
+    )
+    np.testing.assert_allclose(
+        coords_nm, mol_ang.atom_coords(unit="Angstrom") * 0.1, rtol=1e-12, atol=1e-12
+    )
+
+    mol_pm = gdft.M(
+        atom=[
+            ("O", tuple(coords_pm[0])),
+            ("H", tuple(coords_pm[1])),
+            ("H", tuple(coords_pm[2])),
+        ],
+        basis="sto-3g",
+        unit="pm",
+    )
+    np.testing.assert_allclose(
+        mol_pm.atom_coords(unit="Bohr"),
+        mol_ang.atom_coords(unit="Bohr"),
+        rtol=1e-12,
+        atol=1e-12,
+    )
+
+    # Symmetry detection with nm string unit
+    pg_ang, _, _ = symm.detect_symm(mol_ang)
+    pg_nm, _, _ = symm.detect_symm(
+        [
+            ("O", tuple(coords_nm[0])),
+            ("H", tuple(coords_nm[1])),
+            ("H", tuple(coords_nm[2])),
+        ],
+        unit="nm",
+    )
+    assert pg_nm == pg_ang == "C2v"
+
+    # SCF dipole and quadrupole across string and pint.Unit targets
+    mf = mol_ang.RHF().run()
+    dip_au = mf.dip_moment(unit="AU")
+    dip_d = mf.dip_moment(unit="Debye")
+    dip_cm = mf.dip_moment(unit="C*m")
+    np.testing.assert_allclose(dip_d, dip_au * _units.AU_DEBYE, rtol=1e-12, atol=1e-12)
+    np.testing.assert_allclose(
+        dip_cm,
+        (dip_au * ureg.elementary_charge * ureg.bohr).to("C * m").magnitude,
+        rtol=1e-12,
+        atol=1e-35,
+    )
+    quad_au = mf.quad_moment(unit="AU")
+    quad_da = mf.quad_moment(unit="DebyeAngstrom")
+    np.testing.assert_allclose(
+        quad_da, quad_au * (_units.AU_DEBYE * _units.BOHR), rtol=1e-12, atol=1e-12
+    )
+
+    # Rotational constants across GHz, MHz, cm^-1, AU
+    rot_au = hessian.thermo.rotation_const(
+        mol_ang.atom_mass_list(), mol_ang.atom_coords(unit="Bohr"), unit="AU"
+    )
+    rot_ghz = hessian.thermo.rotation_const(
+        mol_ang.atom_mass_list(), mol_ang.atom_coords(unit="Bohr"), unit="GHz"
+    )
+    rot_cm = hessian.thermo.rotation_const(
+        mol_ang.atom_mass_list(), mol_ang.atom_coords(unit="Bohr"), unit="cm^-1"
+    )
+    np.testing.assert_allclose(
+        rot_ghz, _units.from_hartree(rot_au, "GHz"), rtol=1e-12, atol=1e-12
+    )
+    np.testing.assert_allclose(
+        rot_cm, _units.from_hartree(rot_au, "cm^-1"), rtol=1e-12, atol=1e-12
+    )
+
+    # PBC Cell lattice parsing with nm string and pint.Quantity
+    lat_ang = np.eye(3) * 4.0
+    lat_bohr_ang = pbc_gto._parse_lattice(lat_ang, "Angstrom")
+    lat_bohr_nm = pbc_gto._parse_lattice(lat_ang * 0.1, "nm")
+    lat_bohr_q = pbc_gto._parse_lattice((lat_ang * 0.1) * ureg.nm, "Bohr")
+    np.testing.assert_allclose(lat_bohr_nm, lat_bohr_ang, rtol=1e-12, atol=1e-12)
+    np.testing.assert_allclose(lat_bohr_q, lat_bohr_ang, rtol=1e-12, atol=1e-12)
+
+    # Public API invalid unit raises GDFTValidationError
+    with pytest.raises(GDFTValidationError):
+        mol_ang.atom_coords(unit="invalid_unit")
+    with pytest.raises(GDFTValidationError):
+        mf.dip_moment(unit="invalid_unit")

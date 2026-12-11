@@ -39,7 +39,7 @@ def _default_blas_ptr() -> Any:
     return require_lib_gdft().gdft_default_blas()
 
 
-def _extract_z_xyz(atoms: Mole | Any, unit: str = "Angstrom") -> tuple[np.ndarray, np.ndarray, Any]:
+def _extract_z_xyz(atoms: Mole | Any, unit: Any = "Angstrom") -> tuple[np.ndarray, np.ndarray, Any]:
     if isinstance(atoms, Mole):
         atoms._ensure_built()
         return (
@@ -55,7 +55,7 @@ def _extract_z_xyz(atoms: Mole | Any, unit: str = "Angstrom") -> tuple[np.ndarra
     )
 
 
-def _pg_find_raw(atoms: Mole | Any, tol: float = 2e-4, unit: str = "Angstrom") -> ffi.gdft_pg:
+def _pg_find_raw(atoms: Mole | Any, tol: float = 2e-4, unit: Any = "Angstrom") -> ffi.gdft_pg:
     z_arr, xyz_arr, bl = _extract_z_xyz(atoms, unit=unit)
     lib = require_lib_gdft()
     pg = ffi.gdft_pg()
@@ -77,7 +77,7 @@ def detect_symm(
     basis: Any = None,
     *,
     tol: float = 2e-4,
-    unit: str = "Angstrom",
+    unit: Any = "Angstrom",
     verbose: int | None = None,
 ) -> tuple[str, np.ndarray, np.ndarray]:
     r"""Detect molecular point-group symmetry and standard orientation via C11 ``gdft_pg_find``.

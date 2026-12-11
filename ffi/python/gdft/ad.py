@@ -14,8 +14,8 @@ from typing import Any
 import numpy as np
 
 from . import _ffi as ffi
-from . import dft, mcscf, mp, scf, tdscf
-from ._bridge import BOHR_PER_ANG, require_lib_gdft
+from . import _units, dft, mcscf, mp, scf, tdscf
+from ._bridge import require_lib_gdft
 from .errors import GDFTValidationError
 from .gto import Mole
 from .scf import _resolve_nthreads, _SCFBase
@@ -181,18 +181,17 @@ class ADForwardState:
     tda: bool = False
 
 
-def _parse_unit(unit: str) -> tuple[str, float]:
-    """Normalize coordinate unit string and return (mol_unit, grad_scale_to_unit)."""
-    u = unit.strip().lower()
-    if u in ("b", "bohr", "au", "a.u."):
-        return "Bohr", 1.0
-    if u in ("a", "ang", "angstrom", "angstroms"):
-        return "Angstrom", BOHR_PER_ANG
-    raise GDFTValidationError(
-        f"unknown coordinate unit {unit!r} (expected 'Bohr' or 'Angstrom')",
-        code=ffi.GDFT_ERR_GEOM,
-        field="unit",
-    )
+def _parse_unit(unit: Any) -> tuple[Any, float]:
+    """Validate coordinate unit and return ``(mol_unit, grad_scale_to_unit)``."""
+    try:
+        scale = _units.bohr_scale(unit)
+    except ValueError as exc:
+        raise GDFTValidationError(
+            f"unknown coordinate unit {unit!r}",
+            code=ffi.GDFT_ERR_GEOM,
+            field="unit",
+        ) from exc
+    return unit, scale
 
 
 def _resolve_mol(

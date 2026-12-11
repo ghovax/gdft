@@ -14,9 +14,8 @@ from typing import Any
 import numpy as np
 
 from . import _ffi as ffi
+from . import _units
 from ._bridge import (
-    ANG_PER_BOHR,
-    DEBYE_PER_AU,
     c_str,
     copy_double_ptr,
     require_lib_gdft,
@@ -1688,12 +1687,10 @@ class _SCFBase:
             )
             if rc != 0:
                 check_rc(rc)
-        u = unit.strip().lower()
-        if u in ("debye", "d"):
-            return dip_au * DEBYE_PER_AU
-        if u in ("au", "a.u."):
-            return dip_au
-        raise GDFTValidationError(f"unknown dipole unit '{unit}'", code=ffi.GDFT_ERR_PARAM, field="unit")
+        try:
+            return np.asarray(_units.from_au_dipole(dip_au, unit), dtype=np.float64)
+        except ValueError as exc:
+            raise GDFTValidationError(f"unknown dipole unit '{unit}'", code=ffi.GDFT_ERR_PARAM, field="unit") from exc
 
     def quad_moment(
         self,
@@ -1744,12 +1741,12 @@ class _SCFBase:
             check_rc(rc)
         tot_q = 0.5 * quad_raw.reshape(3, 3)
         tot_q_traceless = 3.0 * tot_q - np.eye(3) * float(np.trace(tot_q))
-        u = unit.strip().upper()
-        if u in ("DEBYEANGSTROM", "DEBYEANG", "DEBYEA", "DEBYE*A"):
-            return tot_q_traceless * (DEBYE_PER_AU * ANG_PER_BOHR)
-        if u in ("AU", "A.U."):
-            return tot_q_traceless
-        raise GDFTValidationError(f"unknown quadrupole unit '{unit}'", code=ffi.GDFT_ERR_PARAM, field="unit")
+        try:
+            return np.asarray(_units.from_au_quadrupole(tot_q_traceless, unit), dtype=np.float64)
+        except ValueError as exc:
+            raise GDFTValidationError(
+                f"unknown quadrupole unit '{unit}'", code=ffi.GDFT_ERR_PARAM, field="unit"
+            ) from exc
 
     def mulliken_pop(
         self,

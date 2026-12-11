@@ -1337,8 +1337,10 @@ class WannierBridge:
             deg = np.ones(nrpts, dtype=np.int32)
         else:
             deg = _wb_as_i32(degeneracies, "degeneracies", shape=(nrpts,))
-        scale = _units.HARTREE_EV if unit.strip().lower() == "ev" else 1.0
-        scaled = hr * scale
+        try:
+            scaled = np.asarray(_units.from_hartree(hr, unit), dtype=np.complex128)
+        except ValueError as exc:
+            raise GDFTValidationError(f"unknown energy unit '{unit}'", code=ffi.GDFT_ERR_PARAM, field="unit") from exc
         lines: list[str] = [str(header).splitlines()[0], f"{nw:12d}", f"{nrpts:12d}"]
         for start in range(0, nrpts, 15):
             lines.append("".join(f"{int(d):5d}" for d in deg[start : start + 15]))
@@ -1380,7 +1382,10 @@ class WannierBridge:
         data_lines = raw_lines[idx : idx + expected]
         if len(data_lines) != expected:
             raise GDFTValidationError("truncated Hamiltonian entries in _hr.dat", code=ffi.GDFT_ERR_PARAM, field="text")
-        inv_scale = (1.0 / _units.HARTREE_EV) if unit.strip().lower() == "ev" else 1.0
+        try:
+            inv_scale = _units.hartree_scale(unit)
+        except ValueError as exc:
+            raise GDFTValidationError(f"unknown energy unit '{unit}'", code=ffi.GDFT_ERR_PARAM, field="unit") from exc
         r_int = np.empty((nrpts, 3), dtype=np.int32)
         ham_r = np.zeros((nrpts, nw, nw), dtype=np.complex128)
         cursor = 0
