@@ -2,8 +2,8 @@
 #include "gdft_linalg.h"
 
 static const double _SCF_DIIS_CMAX = 10.0;
-static const double _SCF_ADIIS_LO = 0.1;
-static const double _SCF_ADIIS_HI = 0.25;
+static const double _SCF_ADIIS_LO = 0.05;
+static const double _SCF_ADIIS_HI = 0.20;
 
 void scf_diis_init(scf_diis_t *st, int cap, int64_t nf, int64_t ne, double *slab) {
     st->cap = (cap >= 2 && cap <= SCF_DIIS_MAX) ? cap : SCF_DIIS_MAX;
@@ -283,7 +283,56 @@ static double adiis_spg(int m, const double *d, const double H[SCF_DIIS_MAX][SCF
     return adiis_obj(m, d, H, c);
 }
 
-/* Augmented DIIS (Hu-Yang 2010) energy-descent weights on the probability simplex around the latest iterate. */
+/* Solve simplex QP from three seeds (uniform, lowest-energy vertex, latest vertex). */
+static void simplex_qp_best(int m, int best_idx, const double *d,
+    const double H[SCF_DIIS_MAX][SCF_DIIS_MAX], double c_out[SCF_DIIS_MAX]) {
+    double c1[SCF_DIIS_MAX], c2[SCF_DIIS_MAX], c3[SCF_DIIS_MAX];
+    for (int i = 0; i < m; i++) {
+        c1[i] = 1.0 / (double)m;
+        c2[i] = (i == best_idx) ? 1.0 : 0.0;
+        c3[i] = (i == m - 1) ? 1.0 : 0.0;
+    }
+    const double f1 = adiis_spg(m, d, H, c1);
+    const double f2 = adiis_spg(m, d, H, c2);
+    const double f3 = (best_idx == m - 1) ? f2 : adiis_spg(m, d, H, c3);
+    const double *win = (f1 <= f2 && f1 <= f3) ? c1 : (f2 <= f3 ? c2 : c3);
+    memcpy(c_out, win, (size_t)m * sizeof(double));
+}
+
+/* Energy-based DIIS (Kudin-Scuseria-Cances 2002): min sum c_i E_i - 1/2 sum c_i c_j Tr[(D_i-D_j)(F_i-F_j)]. */
+static int ediis_weights(const scf_diis_t *st, double c_out[SCF_DIIS_MAX]) {
+    const int m = st->cnt;
+    if (m <= 1) {
+        if (m == 1)
+            c_out[0] = 1.0;
+        return 0;
+    }
+    int has_e = 0, best = m - 1;
+    double emin = st->etot[m - 1];
+    for (int i = 0; i < m; i++) {
+        if (!isfinite(st->etot[i]))
+            return -1;
+        if (st->etot[i] != 0.0)
+            has_e = 1;
+        if (st->etot[i] < emin) {
+            emin = st->etot[i];
+            best = i;
+        }
+    }
+    if (!has_e)
+        return -1;
+    double d[SCF_DIIS_MAX];
+    double H[SCF_DIIS_MAX][SCF_DIIS_MAX];
+    for (int i = 0; i < m; i++) {
+        d[i] = st->etot[i] - emin;
+        for (int j = 0; j < m; j++)
+            H[i][j] = 0.5 * (st->dfmat[i][j] + st->dfmat[j][i] - st->dfmat[i][i] - st->dfmat[j][j]);
+    }
+    simplex_qp_best(m, best, d, H, c_out);
+    return 0;
+}
+
+/* Augmented DIIS (Hu-Yang 2010) energy-descent weights on the probability simplex around the lowest-energy iterate. */
 static void adiis_weights(const scf_diis_t *st, double c_out[SCF_DIIS_MAX]) {
     const int m = st->cnt;
     if (m <= 1) {
@@ -291,7 +340,10 @@ static void adiis_weights(const scf_diis_t *st, double c_out[SCF_DIIS_MAX]) {
             c_out[0] = 1.0;
         return;
     }
-    const int ref = m - 1;
+    int ref = m - 1;
+    for (int i = 0; i < m - 1; i++)
+        if (st->etot[i] != 0.0 && st->etot[i] < st->etot[ref])
+            ref = i;
     const double pref = st->dfmat[ref][ref];
     double d[SCF_DIIS_MAX];
     double H[SCF_DIIS_MAX][SCF_DIIS_MAX];
@@ -302,14 +354,12 @@ static void adiis_weights(const scf_diis_t *st, double c_out[SCF_DIIS_MAX]) {
                           - st->dfmat[j][ref] - st->dfmat[ref][j])
                 + pref;
     }
-    double c1[SCF_DIIS_MAX], c2[SCF_DIIS_MAX];
-    for (int i = 0; i < m; i++) {
-        c1[i] = 1.0 / (double)m;
-        c2[i] = (i == ref) ? 1.0 : 0.0;
-    }
-    const double f1 = adiis_spg(m, d, H, c1);
-    const double f2 = adiis_spg(m, d, H, c2);
-    memcpy(c_out, f1 <= f2 ? c1 : c2, (size_t)m * sizeof(double));
+    simplex_qp_best(m, ref, d, H, c_out);
+}
+
+static void energy_diis_weights(const scf_diis_t *st, double c_out[SCF_DIIS_MAX]) {
+    if (ediis_weights(st, c_out) != 0)
+        adiis_weights(st, c_out);
 }
 
 void scf_diis_adiis(const scf_diis_t *st, double *F_out) {
@@ -324,7 +374,7 @@ void scf_diis_adiis(const scf_diis_t *st, double *F_out) {
     lincomb(st->cnt, 0, st->nf, st->f, c, F_out);
 }
 
-/* Smooth ADIIS+CDIIS extrapolation: pure CDIIS at small error, smooth blend in transition, pure ADIIS far from convergence. */
+/* Smooth EDIIS/ADIIS + CDIIS extrapolation: pure CDIIS at small error, smooth blend in transition, EDIIS on uphill/large error. */
 int scf_diis_extrap(const scf_diis_t *st, int diis_mode, double max_err, int e_up, double *F_out) {
     GDFT_SPAN_FN("drv");
     const int cnt = st->cnt;
@@ -346,16 +396,16 @@ int scf_diis_extrap(const scf_diis_t *st, int diis_mode, double max_err, int e_u
             lincomb(cnt, 0, st->nf, st->f, cp, F_out);
             return 0;
         }
-        adiis_weights(st, ca);
+        energy_diis_weights(st, ca);
         lincomb(cnt, 0, st->nf, st->f, ca, F_out);
         return 1;
     }
     if (e_up || max_err >= _SCF_ADIIS_HI) {
-        adiis_weights(st, ca);
+        energy_diis_weights(st, ca);
         lincomb(cnt, 0, st->nf, st->f, ca, F_out);
         return 1;
     }
-    adiis_weights(st, ca);
+    energy_diis_weights(st, ca);
     if (pulay_weights(st, cp) != 0) {
         lincomb(cnt, 0, st->nf, st->f, ca, F_out);
         return 1;
