@@ -31,7 +31,7 @@ void gdft_field_fd_diff(const double mu_p[3], const double mu_m[3], double f, do
 }
 
 /* total dipole (nuclear minus electronic, atomic units) of one field-displaced SCF point */
-static int field_dipole(const gdft_job *job, gdft_warm *warm, int axis, double f, double *mu) {
+static int field_dipole(const gdft_job *job, gdft_scf_state *scf_st, int axis, double f, double *mu) {
     if (!job || !mu || axis < 0 || axis > 2)
         return -1;
     if (!job->ci || !job->ci->r)
@@ -69,7 +69,7 @@ static int field_dipole(const gdft_job *job, gdft_warm *warm, int axis, double f
     }
     gdft_res res = { 0 };
     res.prop = &prop;
-    const int st = gdft_job_run(&dj, GDFT_SP, warm, &res);
+    const int st = gdft_job_run(&dj, GDFT_SP, scf_st, &res);
     const int ok = st == 0 && !res.scf_unconv;
     if (ok)
         for (int i = 0; i < _FIELD_FD_NAXIS; i++)
@@ -100,11 +100,11 @@ int gdft_field_fd_run(const gdft_job *job, double field, double *alpha) {
     const double f = field_step(job, field);
     if (f < _FIELD_FD_MIN)
         return -1;
-    gdft_warm warm = { NULL, 0 };
+    gdft_scf_state scf_st = { 0 };
     int rc = 0;
     for (int j = 0; j < _FIELD_FD_NAXIS; j++) {
         double mu_p[3] = { 0.0, 0.0, 0.0 }, mu_m[3] = { 0.0, 0.0, 0.0 }, col[3] = { 0.0, 0.0, 0.0 };
-        if (field_dipole(job, &warm, j, f, mu_p) || field_dipole(job, &warm, j, -f, mu_m)) {
+        if (field_dipole(job, &scf_st, j, f, mu_p) || field_dipole(job, &scf_st, j, -f, mu_m)) {
             rc = -1;
             break;
         }
@@ -112,7 +112,7 @@ int gdft_field_fd_run(const gdft_job *job, double field, double *alpha) {
         for (int i = 0; i < _FIELD_FD_NAXIS; i++)
             alpha[3 * i + j] = col[i];
     }
-    free(warm.dens);
+    free(scf_st.dm);
     return rc;
 }
 

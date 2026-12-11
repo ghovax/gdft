@@ -74,21 +74,22 @@ class GDFTCalculator(Calculator):
             c_loc=c_loc,
             **kwargs,
         )
-        self._warm: ffi.gdft_warm | None = None
-        self._warm_key: tuple[Any, ...] | None = None
+        self._scf_state: ffi.gdft_scf_state | None = None
+        self._scf_state_key: tuple[Any, ...] | None = None
 
-    def _clear_warm(self) -> None:
-        w = getattr(self, "_warm", None)
-        if w is not None and w.dens:
-            _LIBC_FREE(ctypes.cast(w.dens, ctypes.c_void_p))
-            w.dens = None
-            w.size = 0
-        self._warm = None
-        self._warm_key = None
+    def _scf_state_clear(self) -> None:
+        st = getattr(self, "_scf_state", None)
+        if st is not None and st.dm:
+            _LIBC_FREE(ctypes.cast(st.dm, ctypes.c_void_p))
+            st.dm = None
+            st.size = 0
+            st.mode = 0
+        self._scf_state = None
+        self._scf_state_key = None
 
     def __del__(self) -> None:
         with contextlib.suppress(AttributeError, TypeError):
-            self._clear_warm()
+            self._scf_state_clear()
 
     def _build_mf(self, atoms: Any) -> _SCFBase:
         syms = atoms.get_chemical_symbols()
@@ -172,7 +173,7 @@ class GDFTCalculator(Calculator):
 
         mf = self._build_mf(self.atoms)
         p = self.parameters
-        warm_key = (
+        scf_state_key = (
             tuple(self.atoms.get_chemical_symbols()),
             str(p["basis"]),
             str(p.get("xc")),
@@ -182,10 +183,10 @@ class GDFTCalculator(Calculator):
             str(p.get("solv_model", "iefpcm")),
             str(p.get("dispersion")),
         )
-        if self._warm is None or self._warm_key != warm_key:
-            self._clear_warm()
-            self._warm = ffi.gdft_warm()
-            self._warm_key = warm_key
+        if self._scf_state is None or self._scf_state_key != scf_state_key:
+            self._scf_state_clear()
+            self._scf_state = ffi.gdft_scf_state()
+            self._scf_state_key = scf_state_key
 
         mf.validate()
         lib = require_lib_gdft()
@@ -216,7 +217,9 @@ class GDFTCalculator(Calculator):
             if grad_au is not None:
                 res.grad = grad_au.ctypes.data_as(ctypes.POINTER(ctypes.c_double))
             work = ffi.GDFT_FORCE if need_forces else ffi.GDFT_SP
-            rc = lib.gdft_job_run(ctypes.byref(job), ctypes.c_int(work), ctypes.byref(self._warm), ctypes.byref(res))
+            rc = lib.gdft_job_run(
+                ctypes.byref(job), ctypes.c_int(work), ctypes.byref(self._scf_state), ctypes.byref(res)
+            )
             if rc != 0:
                 raise GDFTError(f"GDFTCalculator single-pass evaluation failed (rc={rc})")
 

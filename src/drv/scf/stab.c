@@ -415,12 +415,12 @@ int gdft_stab_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *m, const gdf
     for (int cyc = 0; !status && utype && cyc < STAB_MAXOPT; cyc++) {
         const int64_t n = w->n, nmo = w->nmo, nn = n * n;
         const int next_ns = (utype == 2 || cur_m.nspin == 2) ? 2 : 1;
-        double *warm_buf = calloc((size_t)(next_ns * nn), sizeof(double));
+        double *dm_init = calloc((size_t)(next_ns * nn), sizeof(double));
         double *kmat = calloc((size_t)(nmo * nmo), sizeof(double));
         double *rot = malloc((size_t)(nmo * nmo) * sizeof(double));
         double *cnew = malloc((size_t)(n * nmo) * sizeof(double));
-        if (!warm_buf || !kmat || !rot || !cnew) {
-            free(warm_buf), free(kmat), free(rot), free(cnew);
+        if (!dm_init || !kmat || !rot || !cnew) {
+            free(dm_init), free(kmat), free(rot), free(cnew);
             status = -1;
             break;
         }
@@ -449,12 +449,12 @@ int gdft_stab_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *m, const gdf
                     double sum = 0.0;
                     for (int64_t i = 0; i < o; i++)
                         sum += (double)cnew[mu * nmo + i] * (double)cnew[nu * nmo + i];
-                    warm_buf[sp * nn + mu * n + nu] = occ * sum;
+                    dm_init[sp * nn + mu * n + nu] = occ * sum;
                 }
         }
         free(kmat), free(rot), free(cnew);
         if (status) {
-            free(warm_buf);
+            free(dm_init);
             break;
         }
         if (utype == 2 && cur_m.nspin == 1) {
@@ -465,7 +465,7 @@ int gdft_stab_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *m, const gdf
                 gdft_mol_free(&cur_m);
             }
             if (gdft_mol_init(&cur_m, &cur_job)) {
-                free(warm_buf);
+                free(dm_init);
                 status = -1;
                 break;
             }
@@ -474,10 +474,10 @@ int gdft_stab_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *m, const gdf
             own_m = 1;
         }
         gdft_wfn_free(w, &cur_job);
-        gdft_warm warm = { .dens = warm_buf, .size = next_ns * nn };
-        status = gdft_scf_run(w, &cur_job, &cur_m, cur_job.func->is_dft ? (own_m ? &cur_grid : grid) : NULL, &warm,
+        gdft_scf_state scf_st = { .mode = GDFT_SCF_INIT_DENSITY, .dm = dm_init, .size = next_ns * nn };
+        status = gdft_scf_run(w, &cur_job, &cur_m, cur_job.func->is_dft ? (own_m ? &cur_grid : grid) : NULL, &scf_st,
             0, res, mark);
-        free(warm_buf);
+        free(dm_init);
         if (!status && !res->scf_unconv)
             status = check_once(w, &cur_job, &cur_m, own_m ? &cur_grid : grid, &eig, &utype, vec, &dim);
         res->stab_eig = eig, res->stab_unstable = utype;

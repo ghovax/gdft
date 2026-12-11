@@ -181,7 +181,7 @@ typedef struct {
     gdft_job job;
     gdft_mol mol;
     gdft_grid grid;
-    gdft_warm warm;
+    gdft_scf_state scf_st;
     int need_grid;
     int n_sub_atm;
     int n_spec_atm;
@@ -195,7 +195,7 @@ typedef struct {
 static void fmo_mono_state_free(fmo_mono_state_t *mc) {
     if (!mc)
         return;
-    free(mc->warm.dens);
+    free(mc->scf_st.dm);
     if (mc->init_ok) {
         if (mc->need_grid)
             gdft_grid_free(&mc->grid);
@@ -297,7 +297,7 @@ static int fmo_run_monomer_state(fmo_mono_state_t *mc, const gdft_mol *parent_mo
     gdft_res sub_res;
     memset(&sub_res, 0, sizeof(sub_res));
     double tmark = 0.0;
-    int rc = gdft_scf_run(&sub_wfn, &sub_job, &mc->mol, mc->need_grid ? &mc->grid : NULL, &mc->warm, 0, &sub_res, &tmark);
+    int rc = gdft_scf_run(&sub_wfn, &sub_job, &mc->mol, mc->need_grid ? &mc->grid : NULL, &mc->scf_st, 0, &sub_res, &tmark);
     if (rc != 0 || sub_res.scf_unconv) {
         gdft_wfn_free(&sub_wfn, &sub_job);
         gdft_arena_free(mark);

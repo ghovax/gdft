@@ -109,7 +109,7 @@ int gdft_scan_run(const gdft_job *job, double *coords_out, double *e_out, double
         }
     }
     const double q0 = targets[0];
-    gdft_warm warm = { NULL, 0 };
+    gdft_scf_state scf_st = { 0 };
 
     double *hinv = NULL, *gp = NULL, *xp = NULL;
     if (job->scan_mode == 2) {
@@ -157,14 +157,14 @@ int gdft_scan_run(const gdft_job *job, double *coords_out, double *e_out, double
                 memcpy(xyz_out, x, (size_t)dof * sizeof(double));
             res->steps = npts;
             res->converged = (status == 0 && all_conv);
-            free(warm.dens);
+            free(scf_st.dm);
             { gdft_arena_free(_am); return status; }
         }
         if (xyz_out)
             memcpy(xyz_out, x, (size_t)dof * sizeof(double));
         res->steps = npts;
         res->converged = 0;
-        free(warm.dens);
+        free(scf_st.dm);
         { gdft_arena_free(_am); return status; }
     }
     int all_conv = 1;
@@ -176,7 +176,7 @@ int gdft_scan_run(const gdft_job *job, double *coords_out, double *e_out, double
             gdft_job pt = *job;
             pt.xyz = x;
             gdft_res one = { .states = res->states, .state_cap = res->state_cap, .prop = res->prop };
-            if (gdft_job_run(&pt, GDFT_SP, &warm, &one) != 0 || one.scf_unconv) {
+            if (gdft_job_run(&pt, GDFT_SP, &scf_st, &one) != 0 || one.scf_unconv) {
                 if (one.scf_unconv)
                     res->scf_unconv = 1;
                 all_conv = 0;
@@ -218,7 +218,7 @@ int gdft_scan_run(const gdft_job *job, double *coords_out, double *e_out, double
                 gdft_job pt = *job;
                 pt.xyz = x;
                 gdft_res one = { .grad = g, .states = res->states, .state_cap = res->state_cap, .prop = res->prop };
-                if (gdft_job_run(&pt, GDFT_FORCE, &warm, &one) != 0 || one.scf_unconv) {
+                if (gdft_job_run(&pt, GDFT_FORCE, &scf_st, &one) != 0 || one.scf_unconv) {
                     if (one.scf_unconv)
                         res->scf_unconv = 1;
                     status = -1;
@@ -310,6 +310,6 @@ int gdft_scan_run(const gdft_job *job, double *coords_out, double *e_out, double
         memcpy(xyz_out, x, (size_t)dof * sizeof(double));
     res->steps = npts;
     res->converged = (status == 0 && all_conv);
-    free(warm.dens);
+    free(scf_st.dm);
     { gdft_arena_free(_am); return status; }
 }

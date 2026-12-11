@@ -280,7 +280,7 @@ static inline void gdft_job_sym_z(const gdft_job *job, int natm, int *out_z) {
     }
 }
 
-int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *m, const gdft_grid *grid, gdft_warm *warm,
+int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *m, const gdft_grid *grid, gdft_scf_state *state,
     int allow_cosx, gdft_res *res, double *mark);
 void gdft_wfn_free(gdft_wfn *w, const gdft_job *job);
 /* derivatives of the one-electron energy of a density and of the overlap weighted by wdens, added into grad
@@ -298,7 +298,7 @@ void gdft_ck_write(const gdft_job *job, gdft_res *res);
 double *gdft_vec_ints(int64_t fn, const gdft_mol *m, double *env, int comp, int nthreads);
 int gdft_prop_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, gdft_prop *p);
 int gdft_stab_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *m, const gdft_grid *grid, int opt, gdft_res *res, double *mark);
-int gdft_nddo_run(const gdft_job *job, gdft_work work, gdft_warm *warm, gdft_res *res);
+int gdft_nddo_run(const gdft_job *job, gdft_work work, gdft_scf_state *state, gdft_res *res);
 int gdft_disp_d3(const gdft_job *job, const gdft_mol *m, double *energy, double *grad);
 int gdft_disp_d3_hess(const gdft_job *job, const gdft_mol *m, double *hess);
 

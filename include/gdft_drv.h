@@ -483,11 +483,24 @@ typedef struct {
 /** @brief Standard RMS displacement convergence threshold in bohr. */
 #define GDFT_OPT_DRMS 1.2e-3
 
-/** Density carried from one geometry to the next as the SCF starting guess; zero-initialize, free dens. */
+/** Initialization mode for `gdft_scf_state` passed into `gdft_job_run` / `gdft_scf_run`. */
+typedef enum {
+    GDFT_SCF_INIT_NONE = 0,
+    GDFT_SCF_INIT_DENSITY = 1,
+    GDFT_SCF_INIT_WFN = 2
+} gdft_scf_init_mode;
+
+/** Carried SCF density or converged wavefunction state; zero-initialize and free dm when owned. */
 typedef struct {
-    double *dens;
+    gdft_scf_init_mode mode;
+    double *dm;
     int64_t size;
-} gdft_warm;
+    const double *mo_coeff;
+    const double *mo_energy;
+    double e_tot;
+    double s2;
+    int grid_lvl;
+} gdft_scf_state;
 
 /** moments of ranks one to four in Gaussian's order */
 #define GDFT_NMOM 34
@@ -666,7 +679,7 @@ double gdft_solv_radius_model(int model, int z, double alpha);
  * Non-positive maxit/qconv/pdens fall back to built-in defaults. */
 int gdft_solv_extit_done(int cycle, int maxit, double dq, double qconv, double dp, double pdens);
 /** Single point, forces or excited states; returns 0 on success. */
-int gdft_job_run(const gdft_job *job, gdft_work work, gdft_warm *warm, gdft_res *res);
+int gdft_job_run(const gdft_job *job, gdft_work work, gdft_scf_state *state, gdft_res *res);
 /** Numerical electric-field static polarizabilities by central finite differences of the dipole moment. */
 int gdft_field_fd_run(const gdft_job *job, double field, double *alpha);
 /** Semi-diagonal VPT2 anharmonic frequencies and ZPE from finite differences of analytical gradients along normal

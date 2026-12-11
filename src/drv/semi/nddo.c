@@ -60,7 +60,7 @@ static int find_z(int z) {
     return -1;
 }
 
-int gdft_nddo_run(const gdft_job *job, gdft_work work, gdft_warm *warm, gdft_res *res) {
+int gdft_nddo_run(const gdft_job *job, gdft_work work, gdft_scf_state *state, gdft_res *res) {
     const int natm = job->natm;
     if (natm <= 0)
         return -1;
@@ -230,14 +230,15 @@ int gdft_nddo_run(const gdft_job *job, gdft_work work, gdft_warm *warm, gdft_res
 
     double summary[5] = { 0 }, dip[3] = { 0 };
     double *dens = gdft_take_zeros((size_t)(spins * norb * norb) * sizeof(double));
-    const int has_warm = warm && warm->dens && warm->size == (int64_t)(spins * norb * norb);
+    const int has_init_dm = state && state->mode != GDFT_SCF_INIT_NONE && state->dm
+        && state->size == (int64_t)(spins * norb * norb);
     double *init_dens = NULL;
-    if (has_warm) {
+    if (has_init_dm) {
         init_dens = gdft_take((size_t)(spins * norb * norb) * sizeof(double));
         if (init_dens) {
 #pragma omp simd
             for (int64_t i = 0; i < (int64_t)(spins * norb * norb); i++)
-                init_dens[i] = (double)warm->dens[i];
+                init_dens[i] = (double)state->dm[i];
         }
     }
     double *coeffs = gdft_take_zeros((size_t)(spins * norb * norb) * sizeof(double));
@@ -246,16 +247,18 @@ int gdft_nddo_run(const gdft_job *job, gdft_work work, gdft_warm *warm, gdft_res
     double *grad_f = res->grad ? gdft_take_zeros((size_t)(3 * natm) * sizeof(double)) : NULL;
     int64_t conv = 0, niter = 0;
     gdft_pm7_run(&model, xyz_f, init_dens, job->nthreads, summary, dens, coeffs, mo_eps, fock, dip, grad_f, &conv, &niter);
-    if (warm && conv) {
+    if (state && conv && state->mode != GDFT_SCF_INIT_WFN) {
         const int64_t dlen = (int64_t)(spins * norb * norb);
-        if (warm->size != dlen) {
-            free(warm->dens);
-            warm->dens = malloc((size_t)dlen * sizeof(double));
-            warm->size = warm->dens ? dlen : 0;
+        if (state->size != dlen) {
+            free(state->dm);
+            state->dm = malloc((size_t)dlen * sizeof(double));
+            state->size = state->dm ? dlen : 0;
         }
-        if (warm->dens)
+        if (state->dm) {
             for (int64_t i = 0; i < dlen; i++)
-                warm->dens[i] = (double)dens[i];
+                state->dm[i] = (double)dens[i];
+            state->mode = GDFT_SCF_INIT_DENSITY;
+        }
     }
     const double scale = (job->nddo == 5) ? 0.992 : (job->nddo == 6) ? 1.03
         : (job->nddo == 7)                                           ? 1.05

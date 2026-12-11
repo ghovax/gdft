@@ -93,6 +93,9 @@ GDFT_ST_GRAD2 = 6
 GDFT_ST_GRADXC = 7
 GDFT_ST_TD = 8
 GDFT_ST_COUNT = 9
+GDFT_SCF_INIT_NONE = 0
+GDFT_SCF_INIT_DENSITY = 1
+GDFT_SCF_INIT_WFN = 2
 GDFT_PROP_NMR = 1
 GDFT_PROP_EPR = 2
 GDFT_PROP_VCD = 4
@@ -559,6 +562,7 @@ class gdft_sapt_res(ctypes.Structure): pass
 class gdft_scan_cfg(ctypes.Structure): pass
 class gdft_scan_res(ctypes.Structure): pass
 class gdft_scf_cfg(ctypes.Structure): pass
+class gdft_scf_state(ctypes.Structure): pass
 class gdft_sella_cfg(ctypes.Structure): pass
 class gdft_sella_ctx(ctypes.Structure): pass
 class gdft_sella_res(ctypes.Structure): pass
@@ -595,7 +599,6 @@ class gdft_wann_dis_res(ctypes.Structure): pass
 class gdft_wann_pol_res(ctypes.Structure): pass
 class gdft_wann_res(ctypes.Structure): pass
 class gdft_wann_z2_res(ctypes.Structure): pass
-class gdft_warm(ctypes.Structure): pass
 class gdft_wf_plan(ctypes.Structure): pass
 class gdft_wf_res(ctypes.Structure): pass
 class gdft_wf_step(ctypes.Structure): pass
@@ -2853,6 +2856,16 @@ gdft_scf_cfg._fields_ = [
     ("cosx_screen_tol", ctypes.c_double),
     ("becke_cut", ctypes.c_double),
 ]
+gdft_scf_state._fields_ = [
+    ("mode", ctypes.c_int),
+    ("dm", ctypes.POINTER(ctypes.c_double)),
+    ("size", ctypes.c_int64),
+    ("mo_coeff", ctypes.POINTER(ctypes.c_double)),
+    ("mo_energy", ctypes.POINTER(ctypes.c_double)),
+    ("e_tot", ctypes.c_double),
+    ("s2", ctypes.c_double),
+    ("grid_lvl", ctypes.c_int),
+]
 gdft_sella_cfg._fields_ = [
     ("dof", ctypes.c_int),
     ("max_iter", ctypes.c_int),
@@ -3258,10 +3271,6 @@ gdft_wann_z2_res._fields_ = [
     ("z2", ctypes.c_int),
     ("winding", ctypes.c_double),
     ("max_gap", ctypes.c_double),
-]
-gdft_warm._fields_ = [
-    ("dens", ctypes.POINTER(ctypes.c_double)),
-    ("size", ctypes.c_int64),
 ]
 gdft_wf_plan._fields_ = [
     ("mol", ctypes.POINTER(gdft_mol_spec)),
@@ -5406,7 +5415,7 @@ def _bind():
     if hasattr(LIB_GDFT, "gdft_job_run"):
         fn = getattr(LIB_GDFT, "gdft_job_run")
         fn.restype = ctypes.c_int
-        fn.argtypes = [ctypes.POINTER(gdft_job), ctypes.c_int, ctypes.POINTER(gdft_warm), ctypes.POINTER(gdft_res)]
+        fn.argtypes = [ctypes.POINTER(gdft_job), ctypes.c_int, ctypes.POINTER(gdft_scf_state), ctypes.POINTER(gdft_res)]
     if hasattr(LIB_GDFT, "gdft_job_setup"):
         fn = getattr(LIB_GDFT, "gdft_job_setup")
         fn.restype = ctypes.c_int

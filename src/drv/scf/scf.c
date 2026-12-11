@@ -588,16 +588,16 @@ static int scf_build_hcore(const gdft_mol *m, const gdft_job *job, const gdft_bl
     return status;
 }
 
-/* Build initial AO density guess (warm McWeeny carry, checkpoint guess, or atomic SAD). */
+/* Build initial AO density guess (McWeeny carried density, checkpoint guess, or atomic SAD). */
 static int scf_init_guess(const gdft_mol *m, const gdft_job *job, const gdft_blas *bl,
-    const gdft_warm *warm, const double *S_d, double *D_d, double *scratch_3nn) {
+    const gdft_scf_state *state, const double *S_d, double *D_d, double *scratch_3nn) {
     const int64_t n = m->nao, nn = n * n;
     const int ns = m->nspin;
     const double occ = ns == 1 ? 2.0 : 1.0;
-    const int carried = warm && warm->size == ns * nn;
+    const int carried = state && state->mode != GDFT_SCF_INIT_NONE && state->dm && state->size == ns * nn;
     const int guessed = !carried && job->guess && job->guess->dens;
     if (carried) {
-        memcpy(D_d, warm->dens, (size_t)(ns * nn) * sizeof(double));
+        memcpy(D_d, state->dm, (size_t)(ns * nn) * sizeof(double));
         const double inv_occ = 1.0 / occ;
         double *P1 = scratch_3nn, *P2 = scratch_3nn + nn, *P3 = scratch_3nn + 2 * nn;
         for (int s = 0; s < ns; s++) {
@@ -1919,7 +1919,7 @@ static int scf_advance_iter(const gdft_mol *m, const gdft_job *job, const gdft_b
 }
 
 static int scf_finalize_wfn(gdft_wfn *w, const gdft_mol *m, const gdft_job *job, const gdft_blas *bl,
-    const gdft_func *fs, scf_jk_env_t *jk, gdft_warm *warm, gdft_res *res, int status, int done, int it,
+    const gdft_func *fs, scf_jk_env_t *jk, gdft_scf_state *state, gdft_res *res, int status, int done, int it,
     int64_t nmo, double e_tot, double rmsd, double e_tol, const double edge[2], const double *S_d,
     double *schwarz, double *C_d, double *eps_d, double *C_f, double *D_f, double *Ds_f, double *C_occ,
     double *D_d, double *Dt_d, gdft_soao *soao, gdft_mark scf_mark) {
@@ -1945,14 +1945,16 @@ static int scf_finalize_wfn(gdft_wfn *w, const gdft_mol *m, const gdft_job *job,
     res->scf_unconv = !status && !done;
     res->nmo = nmo, res->s_kept = edge[0], res->s_dropped = edge[1];
     res->scf_rmsd = rmsd, res->scf_etol = e_tol;
-    if (warm) {
-        if (warm->size != ns * nn) {
-            free(warm->dens);
-            warm->dens = malloc((size_t)(ns * nn) * sizeof(double));
-            warm->size = ns * nn;
+    if (state && state->mode != GDFT_SCF_INIT_WFN) {
+        if (state->size != ns * nn) {
+            free(state->dm);
+            state->dm = malloc((size_t)(ns * nn) * sizeof(double));
+            state->size = state->dm ? ns * nn : 0;
         }
-        if (warm->dens)
-            memcpy(warm->dens, D_d, (size_t)(ns * nn) * sizeof(double));
+        if (state->dm) {
+            memcpy(state->dm, D_d, (size_t)(ns * nn) * sizeof(double));
+            state->mode = GDFT_SCF_INIT_DENSITY;
+        }
     }
     if (!status && jk->solv) {
         double e_solv = 0.0;
@@ -1982,7 +1984,84 @@ static int scf_finalize_wfn(gdft_wfn *w, const gdft_mol *m, const gdft_job *job,
     return status;
 }
 
-int gdft_scf_run(gdft_wfn *w, const gdft_job *job_in, const gdft_mol *mp, const gdft_grid *gp, gdft_warm *warm,
+static int scf_load_wfn(gdft_wfn *w, const gdft_mol *m, const gdft_job *job, const gdft_func *fs,
+    const gdft_scf_state *state, gdft_res *res, int64_t nmo, const double edge[2],
+    double *schwarz, double *C_d, double *eps_d, double *C_f, double *D_f, double *Ds_f,
+    double *C_occ, double *D_d, double *Dt_d, gdft_soao *soao, gdft_mark scf_mark) {
+    const int64_t n = m->nao, nn = n * n;
+    const int ns = m->nspin;
+    for (int s = 0; s < ns; s++) {
+        const double *cs = state->mo_coeff + (int64_t)s * n * nmo;
+        const double *es = state->mo_energy + (int64_t)s * nmo;
+        const double *ds = state->dm + (int64_t)s * nn;
+        memcpy(C_f + (int64_t)s * n * nmo, cs, (size_t)(n * nmo) * sizeof(double));
+        for (int64_t r = 0; r < n; r++)
+            memcpy(C_d + (int64_t)s * nn + r * n, cs + r * nmo, (size_t)nmo * sizeof(double));
+        memcpy(eps_d + (int64_t)s * nmo, es, (size_t)nmo * sizeof(double));
+        memcpy(D_d + (int64_t)s * nn, ds, (size_t)nn * sizeof(double));
+        const int64_t no = m->nel[s];
+        double *co = C_occ + (int64_t)s * n * m->nocc;
+        for (int64_t r = 0; r < n; r++)
+            for (int64_t k = 0; k < no && k < nmo; k++)
+                co[r * no + k] = cs[r * nmo + k];
+    }
+    if (ns == 2) {
+#pragma omp simd
+        for (int64_t i = 0; i < nn; i++)
+            Dt_d[i] = D_d[i] + D_d[nn + i];
+    }
+    memcpy(D_f, Dt_d, (size_t)nn * sizeof(double));
+    memcpy(Ds_f, D_d, (size_t)(ns * nn) * sizeof(double));
+    res->energy = state->e_tot;
+    res->s2 = state->s2;
+    res->s2a = 0.0;
+    res->iters = 0;
+    res->scf_unconv = 0;
+    res->nmo = nmo;
+    res->s_kept = edge[0];
+    res->s_dropped = edge[1];
+    scf_jk_env_t jk = { 0 };
+    jk.tbls = (gdft_tbls) { m->natm, m->nbas, n, m->atm, m->bas, m->env, m->ao_offs, m->sh_atm };
+    int status = 0;
+    const int need_df_ri = (!job->ref && job->aux_ri && job->naux_ri > 0
+        && (job->post_hf || (fs->mp2_wt != 0.0)));
+    const int sp_only_ri = need_df_ri && !res->grad && !res->freq && !res->prop && !res->states
+        && !res->nac_vec && !res->chg_grad && !job->prop_flags && !job->nstates
+        && (job->post_hf == 1 || job->post_hf == 2 || job->post_hf == 3 || job->post_hf == 4 || job->post_hf == 5
+            || (job->post_hf == 0 && fs->mp2_wt != 0.0));
+    const int skip_df = (job->td_ris != 0) || sp_only_ri;
+    if (!skip_df) {
+        jk.dfb = gdft_dfit_init(&jk.dctx, job, m, schwarz, NULL);
+        if (!jk.dfb)
+            status = -1;
+    }
+    if (!status && !skip_df && fs->hyb_lr != 0.0 && fs->omega > 0.0) {
+        jk.dfb_lr = gdft_dfit_init(&jk.dctx_lr, job, m, schwarz, &(gdft_dfit_opts) { .omega = fs->omega });
+        if (!jk.dfb_lr)
+            status = -1;
+    }
+    if (!status && need_df_ri) {
+        if (!gdft_dfit_init(&jk.dctx_ri, job, m, schwarz,
+                &(gdft_dfit_opts) { .mode = GDFT_DFIT_LAZY_RI, .aux = job->aux_ri, .naux = job->naux_ri }))
+            status = -1;
+        else if (!jk.dfb)
+            jk.dfb = jk.dctx_ri.store;
+    }
+    if (!status && job->eps > 1.0) {
+        jk.solv = gdft_solv_open(job, m);
+        double *v_solv = gdft_take((size_t)nn * sizeof(double));
+        double e_solv = 0.0;
+        if (!jk.solv || !v_solv || gdft_solv_fock(jk.solv, m, Dt_d, v_solv, &e_solv) != 0)
+            status = -1;
+    }
+    gdft_pg_soao_free(soao);
+    gdft_arena_free(scf_mark);
+    *w = (gdft_wfn) { n, nmo, C_d, eps_d, Dt_d, schwarz, C_f, D_f, C_occ, jk.dfb, D_d, Ds_f, jk.ref, jk.solv,
+        jk.tbls, jk.dctx, jk.dctx_lr, jk.dctx_ri, jk.cosx_grid, jk.cosx };
+    return status;
+}
+
+int gdft_scf_run(gdft_wfn *w, const gdft_job *job_in, const gdft_mol *mp, const gdft_grid *gp, gdft_scf_state *state,
     int allow_cosx, gdft_res *res, double *mark) {
     const gdft_job jcfg = scf_resolve_job(job_in);
     const gdft_job *job = &jcfg;
@@ -2018,6 +2097,19 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job_in, const gdft_mol *mp, const 
     double *C_occ = malloc((size_t)(ns * n * (m.nocc > 0 ? m.nocc : 1)) * sizeof(double));
     double *D_d = calloc((size_t)(ns * nn), sizeof(double));
     double *Dt_d = (ns == 1) ? D_d : calloc((size_t)nn, sizeof(double));
+    if (!C_f || !D_f || !Ds_f || !C_occ || !D_d || !Dt_d)
+        status = -1;
+    const int load_wfn = !status && state && state->mode == GDFT_SCF_INIT_WFN
+        && state->mo_coeff && state->mo_energy && state->dm
+        && state->size == ns * nn && !job->ref
+        && (!fs.is_dft || state->grid_lvl == job->grid_lvl);
+    if (load_wfn) {
+        status = scf_load_wfn(w, &m, job, &fs, state, res, nmo, edge, schwarz, C_d, eps_d, C_f, D_f, Ds_f,
+            C_occ, D_d, Dt_d, &soao, scf_mark);
+        lap_stage(res->stage_ms, GDFT_ST_SETUP, mark);
+        GDFT_INTERVAL("drv", "gdft_scf_run", run0, *mark);
+        return status;
+    }
     double *SX_d = gdft_take((size_t)(n * nmo) * sizeof(double));
     double *T1_d = gdft_take((size_t)(n * nmo) * sizeof(double));
     double *T2_d = gdft_take((size_t)(n * nmo) * sizeof(double));
@@ -2049,7 +2141,7 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job_in, const gdft_mol *mp, const 
             occ_idx[i] = i;
             occ_wt_d[i] = sqrt(occ);
         }
-        status |= scf_init_guess(&m, job, &bl, warm, S_d, D_d, guess_scr);
+        status |= scf_init_guess(&m, job, &bl, state, S_d, D_d, guess_scr);
     }
 
     scf_jk_env_t jk = { 0 };
@@ -2057,7 +2149,7 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job_in, const gdft_mol *mp, const 
         status = scf_setup_jk(mp, job, &bl, &fs, allow_cosx, S_d, schwarz, D_d, &jk);
     lap_stage(res->stage_ms, GDFT_ST_SETUP, mark);
 
-    const int carried = warm && warm->size == ns * nn;
+    const int carried = state && state->mode != GDFT_SCF_INIT_NONE && state->dm && state->size == ns * nn;
     const int cold = !carried && !(job->guess && job->guess->dens);
     scf_inc_j_t inc = {
         .Dt = jk.dfb ? gdft_take_zeros((size_t)nn * sizeof(double)) : NULL,
@@ -2135,12 +2227,9 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job_in, const gdft_mol *mp, const 
                 coarse_stall++;
             }
         }
-        const int coarse_floor = (it >= 4 && fabs(e_tot - e_prev) < coarse_de
-            && max_err < job->scf_floor_err_fac * coarse_grad
-            && max_err >= job->scf_floor_err_ratio * err_prev);
         const int coarse_stalled = (it >= 8 && max_err < 0.05 && coarse_stall >= 4);
         if (use_coarse && ((it >= 2 && max_err < coarse_grad && fabs(e_tot - e_prev) < coarse_de)
-                || coarse_floor || coarse_stalled || it >= fine_cutoff)) {
+                || coarse_stalled || it >= fine_cutoff)) {
             use_coarse = 0;
             gdft_arena_free(xc_inc_mark);
             memset(&xc_inc, 0, sizeof(xc_inc));
@@ -2159,13 +2248,10 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job_in, const gdft_mol *mp, const 
             GDFT_COUNTER("scf_de", e_tot - e_prev);
         if (job->on_scf)
             job->on_scf(job->scf_ctx, it + 1, e_tot, max_err);
-        const int grid_floor = fs.is_dft && max_err >= job->scf_floor_err_ratio * err_prev
-            && fabs(e_tot - e_prev) < job->scf_floor_de_fac * e_tol
-            && rmsd < job->scf_floor_rmsd_fac * dtol && max_err < job->scf_floor_err_fac * dtol;
         if (!use_coarse)
             fine_iters++;
         const int can_conv = !use_coarse && (allow_two_grid ? fine_iters >= 2 : it >= (carried ? 1 : 2));
-        if (can_conv && fabs(e_tot - e_prev) < e_tol && (max_err < dtol || grid_floor)) {
+        if (can_conv && fabs(e_tot - e_prev) < e_tol && max_err < dtol) {
             status |= scf_finish_conv(&m, job, &bl, &fs, &soao, &jk, it, ns, rohf, n, nmo, nel, occ, used_damp,
                 used_fermi, exc_val, enuc, e_solv, H_d, S_d, X_d, SX_d, occ_vec, D_d, Dt_d, vxc_d, C_d, F_d, eps_d,
                 T1_d, T2_d, M_d, A_d, B_d, err_d, jk_d, &inc, &inc_k, &cosx_final, &e_tot);
@@ -2217,7 +2303,7 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job_in, const gdft_mol *mp, const 
     }
     if (use_coarse)
         gdft_grid_free(&cgrid);
-    status = scf_finalize_wfn(w, &m, job, &bl, &fs, &jk, warm, res, status, done, it, nmo, e_tot, rmsd, e_tol,
+    status = scf_finalize_wfn(w, &m, job, &bl, &fs, &jk, state, res, status, done, it, nmo, e_tot, rmsd, e_tol,
         edge, S_d, schwarz, C_d, eps_d, C_f, D_f, Ds_f, C_occ, D_d, Dt_d, &soao, scf_mark);
     GDFT_INTERVAL("drv", "gdft_scf_run", run0, *mark);
     return status;

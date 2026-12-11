@@ -10,19 +10,19 @@ static const double _ONIOM_OPT_FMAX = 4.5e-4;
 static const double _ONIOM_OPT_STEP = 0.1;
 
 typedef struct {
-    gdft_warm slot[5]; /* 0: real_low, 1: mod_low, 2: mod_high, 3: mid_low, 4: mid_med */
+    gdft_scf_state slot[5]; /* 0: real_low, 1: mod_low, 2: mod_high, 3: mid_low, 4: mid_med */
 } oniom_cache_t;
 
 static void oniom_cache_free(oniom_cache_t *c) {
     for (int i = 0; i < 5; i++) {
-        free(c->slot[i].dens);
-        c->slot[i].dens = NULL, c->slot[i].size = 0;
+        free(c->slot[i].dm);
+        c->slot[i].dm = NULL, c->slot[i].size = 0;
     }
 }
 
 static int eval_layer(const gdft_job *base, const gdft_oniom_spec *sp, int lay, int n_at, const int *z,
     const double *xyz, int nchg, const double *chg_xyz, const double *chg_q, int want_grad,
-    int want_prop, gdft_warm *warm, double *e_out, double *g_out, double *q_out, int *iters_out) {
+    int want_prop, gdft_scf_state *scf_st, double *e_out, double *g_out, double *q_out, int *iters_out) {
     gdft_job pt = *base;
     pt.func = sp->funcs[lay];
     pt.basis = sp->bases[lay];
@@ -54,7 +54,7 @@ static int eval_layer(const gdft_job *base, const gdft_oniom_spec *sp, int lay, 
         }
     }
     gdft_res r = { .grad = want_grad ? g_out : NULL, .prop = want_prop ? &prop : NULL };
-    const int st = gdft_job_run(&pt, want_grad ? GDFT_FORCE : GDFT_SP, warm, &r);
+    const int st = gdft_job_run(&pt, want_grad ? GDFT_FORCE : GDFT_SP, scf_st, &r);
     if (st == 0 && !r.scf_unconv) {
         *e_out = r.energy;
         *iters_out += r.iters;
@@ -231,7 +231,7 @@ int gdft_oniom_run(const gdft_job *job, const gdft_oniom_spec *sp, gdft_work wor
     if (!opt) {
         st = eval_oniom_pt(job, sp, x, want_grad, &cache, &e, g, &iters);
     } else {
-        /* BFGS optimization on subtractive ONIOM surface with per-layer warm-density & DF cache reuse. */
+        /* BFGS optimization on subtractive ONIOM surface with per-layer density carry. */
         double *hinv = calloc((size_t)(dof * dof), sizeof(double));
         double *xp = calloc((size_t)dof, sizeof(double));
         double *gp = calloc((size_t)dof, sizeof(double));

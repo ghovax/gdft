@@ -271,10 +271,10 @@ int gdft_irc_run(const gdft_job *job, int dir, int maxpoints, double stepsize, g
     int64_t rank = 0;
     gdft_rigid_modes(job->bl, natm, masses, xyz_f, 1e-6, rigid, &rank);
 
-    gdft_warm warm = { NULL, 0 };
+    gdft_scf_state scf_st = { 0 };
     gdft_freq freq_buf = { .hess = hess, .dipd = dipd };
     gdft_res one = { .grad = grad, .freq = &freq_buf, .prop = prop };
-    int status = gdft_job_run(job, GDFT_FREQ, &warm, &one);
+    int status = gdft_job_run(job, GDFT_FREQ, &scf_st, &one);
     if (!status && one.scf_unconv)
         status = -1;
     if (!status) {
@@ -323,11 +323,11 @@ int gdft_irc_run(const gdft_job *job, int dir, int maxpoints, double stepsize, g
     }
 
     double *d_ts = NULL, *d_prev = NULL;
-    if (!status && warm.dens && warm.size > 0) {
-        d_ts = gdft_take((size_t)warm.size * sizeof(double));
-        d_prev = gdft_take((size_t)warm.size * sizeof(double));
+    if (!status && scf_st.dm && scf_st.size > 0) {
+        d_ts = gdft_take((size_t)scf_st.size * sizeof(double));
+        d_prev = gdft_take((size_t)scf_st.size * sizeof(double));
         if (d_ts)
-            memcpy(d_ts, warm.dens, (size_t)warm.size * sizeof(double));
+            memcpy(d_ts, scf_st.dm, (size_t)scf_st.size * sizeof(double));
     }
     const double e_ts = res->energy;
     int tot_pts = 0, ran_dir = 0, all_conv = 1;
@@ -338,10 +338,10 @@ int gdft_irc_run(const gdft_job *job, int dir, int maxpoints, double stepsize, g
             continue;
         ran_dir = 1;
         int dir_conv = 0;
-        if (d_ts && warm.dens)
-            memcpy(warm.dens, d_ts, (size_t)warm.size * sizeof(double));
+        if (d_ts && scf_st.dm)
+            memcpy(scf_st.dm, d_ts, (size_t)scf_st.size * sizeof(double));
         if (d_prev && d_ts)
-            memcpy(d_prev, d_ts, (size_t)warm.size * sizeof(double));
+            memcpy(d_prev, d_ts, (size_t)scf_st.size * sizeof(double));
         const gdft_mark pm = gdft_arena_mark();
         double *q_prev = gdft_take((size_t)dof * sizeof(double));
         double *g_prev = gdft_take_zeros((size_t)dof * sizeof(double));
@@ -370,7 +370,7 @@ int gdft_irc_run(const gdft_job *job, int dir, int maxpoints, double stepsize, g
             gdft_job pt_job = *job;
             pt_job.xyz = at;
             gdft_res pt_res = { .grad = grad, .prop = prop };
-            status = gdft_job_run(&pt_job, GDFT_FORCE, &warm, &pt_res);
+            status = gdft_job_run(&pt_job, GDFT_FORCE, &scf_st, &pt_res);
             if (status || pt_res.scf_unconv) {
                 status = -1;
                 break;
@@ -378,15 +378,15 @@ int gdft_irc_run(const gdft_job *job, int dir, int maxpoints, double stepsize, g
             res->iters += pt_res.iters;
             if (p > 1 && pt_res.energy > e_prev + 1e-5 && cur_step > 0.05 * step) {
                 /* Backtrack and halve step on overshoot, restoring previous accepted density */
-                if (d_prev && warm.dens)
-                    memcpy(warm.dens, d_prev, (size_t)warm.size * sizeof(double));
+                if (d_prev && scf_st.dm)
+                    memcpy(scf_st.dm, d_prev, (size_t)scf_st.size * sizeof(double));
                 cur_step *= 0.5;
                 hpc_lqa_predict(dof, q_prev, g_prev, H_prev, cur_step, q);
                 p--;
                 continue;
             }
-            if (d_prev && warm.dens)
-                memcpy(d_prev, warm.dens, (size_t)warm.size * sizeof(double));
+            if (d_prev && scf_st.dm)
+                memcpy(d_prev, scf_st.dm, (size_t)scf_st.size * sizeof(double));
             gdft_rigid_modes(job->bl, natm, masses, xyz_f, 1e-6, rigid, &rank);
             for (int i = 0; i < dof; i++)
                 g_mw[i] = grad[i] / sqrt_m[i];
@@ -475,7 +475,7 @@ int gdft_irc_run(const gdft_job *job, int dir, int maxpoints, double stepsize, g
         res->steps = tot_pts;
         res->converged = (ran_dir && all_conv) ? 1 : 0;
     }
-    free(warm.dens);
+    free(scf_st.dm);
     gdft_arena_free(am);
     { gdft_arena_free(_am); return status; }
 }

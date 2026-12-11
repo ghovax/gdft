@@ -1361,12 +1361,12 @@ int gdft_almo_run(const gdft_job *job, int nfrag, const int *frag_id, const int 
         goto cleanup;
     }
     memcpy(D_guess, D_frz, (size_t)nn * sizeof(double));
-    gdft_warm warm = { .dens = D_guess, .size = nn };
+    gdft_scf_state scf_st = { .mode = GDFT_SCF_INIT_DENSITY, .dm = D_guess, .size = nn };
     gdft_job fjob = sjob;
     if (fjob.scf_err > 1e-10)
         fjob.scf_err = 1e-10;
     double mark_t = now_sec();
-    status = gdft_scf_run(&w_full, &fjob, &m, is_dft ? &grid : NULL, &warm, 0, &full_res, &mark_t);
+    status = gdft_scf_run(&w_full, &fjob, &m, is_dft ? &grid : NULL, &scf_st, 0, &full_res, &mark_t);
     if (status != 0 || full_res.scf_unconv) {
         status = full_res.scf_unconv ? GDFT_ERR_NOT_CONVERGED : GDFT_ERR_RUNTIME;
         goto cleanup;

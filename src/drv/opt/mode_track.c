@@ -97,7 +97,7 @@ static void mt_project_out(int dof, int nr, const double *basis, double *v) {
 typedef struct {
     const gdft_job *job;
     double fd_step;
-    gdft_warm warm;
+    gdft_scf_state scf_st;
 } mt_fd_ctx_t;
 
 /* Built-in matrix-free directional H*v via central difference of analytic gradients: (g(x+hv) - g(x-hv)) / (2h). */
@@ -133,9 +133,9 @@ static int mt_fd_hv(int dof, const double *v, double *hv, void *vctx) {
     memset(&rm, 0, sizeof(rm));
     rp.grad = gp;
     rm.grad = gm;
-    int rc = gdft_job_run(&jp, GDFT_FORCE, &ctx->warm, &rp);
+    int rc = gdft_job_run(&jp, GDFT_FORCE, &ctx->scf_st, &rp);
     if (rc == 0)
-        rc = gdft_job_run(&jm, GDFT_FORCE, &ctx->warm, &rm);
+        rc = gdft_job_run(&jm, GDFT_FORCE, &ctx->scf_st, &rm);
     if (rc == 0) {
         const double sc = vn / (2.0 * h);
         for (int i = 0; i < dof; i++)
@@ -150,7 +150,7 @@ typedef struct {
     int dof;
     int ready;
     double *hess; /* cached analytic CPHF/D-CPSCF Hessian operator action */
-    gdft_warm warm;
+    gdft_scf_state scf_st;
 } mt_an_ctx_t;
 
 /* Analytic directional H*v callback backed by CPHF / D-CPSCF (gdft_hess_run_nuc + gdft_dcpscf_solve). */
@@ -187,7 +187,7 @@ static int mt_analytic_hv(int dof, const double *v, double *hv, void *vctx) {
         gdft_res scf_res;
         memset(&scf_res, 0, sizeof(scf_res));
         double mark = now_sec();
-        int rc = gdft_scf_run(&w, &pt, &m, is_dft ? &grid : NULL, &ctx->warm, 0, &scf_res, &mark);
+        int rc = gdft_scf_run(&w, &pt, &m, is_dft ? &grid : NULL, &ctx->scf_st, 0, &scf_res, &mark);
         if (rc == 0 && !scf_res.scf_unconv) {
             gdft_freq freq;
             memset(&freq, 0, sizeof(freq));
@@ -294,8 +294,8 @@ int gdft_mode_track_run(const gdft_job *job, const double *mass_amu, const doubl
         target[i] /= tn;
     memcpy(B, target, (size_t)dof * sizeof(double));
 
-    mt_fd_ctx_t fd_ctx = { .job = job, .fd_step = (cfg && cfg->fd_step > 0.0) ? cfg->fd_step : 1.0e-4, .warm = { NULL, 0 } };
-    mt_an_ctx_t an_ctx = { .job = job, .dof = dof, .ready = 0, .hess = NULL, .warm = { NULL, 0 } };
+    mt_fd_ctx_t fd_ctx = { .job = job, .fd_step = (cfg && cfg->fd_step > 0.0) ? cfg->fd_step : 1.0e-4, .scf_st = { 0 } };
+    mt_an_ctx_t an_ctx = { .job = job, .dof = dof, .ready = 0, .hess = NULL, .scf_st = { 0 } };
     gdft_hv_cb hv_cb = (cfg && cfg->hv_cb) ? cfg->hv_cb : ((cfg && cfg->use_analytic_hv) ? mt_analytic_hv : mt_fd_hv);
     void *hv_ctx = (cfg && cfg->hv_cb) ? cfg->hv_ctx : ((cfg && cfg->use_analytic_hv) ? (void *)&an_ctx : (void *)&fd_ctx);
 
@@ -408,8 +408,8 @@ int gdft_mode_track_run(const gdft_job *job, const double *mass_amu, const doubl
         out->res_norm = best_res;
     }
     free(an_ctx.hess);
-    free(an_ctx.warm.dens);
-    free(fd_ctx.warm.dens);
+    free(an_ctx.scf_st.dm);
+    free(fd_ctx.scf_st.dm);
     { gdft_arena_free(_am); return status; }
 }
 
@@ -451,7 +451,7 @@ int gdft_hutchpp_zpe(const gdft_job *job, const double *mass_amu, const gdft_hut
     int K_lan = (cfg && cfg->lanczos_steps > 0) ? cfg->lanczos_steps : 14;
     uint64_t rng = (cfg && cfg->rng_seed) ? cfg->rng_seed : 0x2545f4914f6cdd1dULL;
 
-    mt_fd_ctx_t fd_ctx = { .job = job, .fd_step = (cfg && cfg->fd_step > 0.0) ? cfg->fd_step : 1.0e-4, .warm = { NULL, 0 } };
+    mt_fd_ctx_t fd_ctx = { .job = job, .fd_step = (cfg && cfg->fd_step > 0.0) ? cfg->fd_step : 1.0e-4, .scf_st = { 0 } };
     gdft_hv_cb hv_cb = (cfg && cfg->hv_cb) ? cfg->hv_cb : mt_fd_hv;
     void *hv_ctx = (cfg && cfg->hv_cb) ? cfg->hv_ctx : &fd_ctx;
 
@@ -632,6 +632,6 @@ int gdft_hutchpp_zpe(const gdft_job *job, const double *mass_amu, const gdft_hut
     out->zpe_rem_ha = 0.5 * tr_rem;
     out->zpe_ha = 0.5 * (tr_sub + tr_rem);
 
-    free(fd_ctx.warm.dens);
+    free(fd_ctx.scf_st.dm);
     { gdft_arena_free(_am); return status; }
 }

@@ -269,7 +269,7 @@ static int job_run_posthf(const gdft_wfn *w, const gdft_job *job, const gdft_mol
     return status;
 }
 
-int gdft_job_run(const gdft_job *job, gdft_work work, gdft_warm *warm, gdft_res *res) {
+int gdft_job_run(const gdft_job *job, gdft_work work, gdft_scf_state *state, gdft_res *res) {
     if (!job || !res)
         return -1;
     if (gdft_validate_job(job, work, NULL) != GDFT_OK)
@@ -288,7 +288,7 @@ int gdft_job_run(const gdft_job *job, gdft_work work, gdft_warm *warm, gdft_res 
     if (job->comp > 0)
         return gdft_comp_run(job, job->comp, res);
     if (job->nddo > 0)
-        return gdft_nddo_run(job, work, warm, res);
+        return gdft_nddo_run(job, work, state, res);
     /* excited states and the replacing backends are restricted */
     if (job->unres && (job->root > 0 || job->ref || job->chk))
         return -1;
@@ -331,7 +331,7 @@ int gdft_job_run(const gdft_job *job, gdft_work work, gdft_warm *warm, gdft_res 
 
     gdft_wfn w;
     const int allow_cosx = (work == GDFT_SP || work == GDFT_STAB) && !job->post_hf && !job->prop_flags;
-    int status = gdft_scf_run(&w, job, &m, fs->is_dft ? &grid : NULL, warm, allow_cosx, res, &mark);
+    int status = gdft_scf_run(&w, job, &m, fs->is_dft ? &grid : NULL, state, allow_cosx, res, &mark);
     if (!status && job->smd) {
         double e_cds = 0.0;
         status = gdft_smd_cds(job, &m, &e_cds, NULL);

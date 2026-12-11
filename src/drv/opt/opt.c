@@ -246,7 +246,7 @@ static double *opt_qst_init(const gdft_job *job, int natm, int dof, double *at, 
                 x_m[i] = 0.5 * (job->xyz[i] + x_p[i]);
         }
         double t_lo = 0.15, t_hi = 0.85, t_best = 0.5, e_best = -1e30, t_cur = 0.5;
-        gdft_warm qwarm = { 0 };
+        gdft_scf_state qstate = { 0 };
         for (int iter = 0; iter < 4; iter++) {
             const double omt = 1.0 - t_cur;
             double tnorm = 0.0;
@@ -260,7 +260,7 @@ static double *opt_qst_init(const gdft_job *job, int natm, int dof, double *at, 
             gdft_job qp = *job;
             qp.xyz = qpt;
             gdft_res qr = { .grad = qg };
-            if (gdft_job_run(&qp, GDFT_FORCE, &qwarm, &qr) != 0 || qr.scf_unconv)
+            if (gdft_job_run(&qp, GDFT_FORCE, &qstate, &qr) != 0 || qr.scf_unconv)
                 break;
             if (qr.energy > e_best)
                 e_best = qr.energy, t_best = t_cur;
@@ -275,7 +275,7 @@ static double *opt_qst_init(const gdft_job *job, int natm, int dof, double *at, 
                 t_hi = t_cur;
             t_cur = 0.5 * (t_lo + t_hi);
         }
-        free(qwarm.dens);
+        free(qstate.dm);
         const double omt = 1.0 - t_best;
         double tnorm = 0.0;
         for (int i = 0; i < dof; i++) {
@@ -300,7 +300,7 @@ static double *opt_qst_init(const gdft_job *job, int natm, int dof, double *at, 
 }
 
 /* Penalty-function conical intersection energy and gradient blend between adjacent roots. */
-static void opt_conical_blend(const gdft_job *job, const gdft_job *pt, gdft_warm *warm, gdft_state *states,
+static void opt_conical_blend(const gdft_job *job, const gdft_job *pt, gdft_scf_state *scf_st, gdft_state *states,
     int state_cap, int dof, double *value, double *got, double *g_cart) {
     const int hi = job->root > 1 ? job->root : 1, lo = hi - 1;
     double *glo = gdft_take_zeros((size_t)dof * sizeof(double));
@@ -309,7 +309,7 @@ static void opt_conical_blend(const gdft_job *job, const gdft_job *pt, gdft_warm
     gdft_job jlo = *pt;
     jlo.root = lo;
     gdft_res rlo = { .grad = glo, .states = states, .state_cap = state_cap };
-    if (gdft_job_run(&jlo, GDFT_FORCE, warm, &rlo) == 0) {
+    if (gdft_job_run(&jlo, GDFT_FORCE, scf_st, &rlo) == 0) {
         const double elo = lo > 0 ? rlo.energy_root : rlo.energy;
         const double de_ci = *value - elo, ad = fabs(de_ci), sig = 3.5, alp = 0.02;
         *value = 0.5 * (*value + elo) + sig * (de_ci * de_ci) / (ad + alp);
@@ -436,7 +436,7 @@ int gdft_opt_run(const gdft_job *job, double *xyz_out, gdft_opt_trace trace, voi
     gdft_pg_orb pgo = { 0 };
     double pg_com[3];
     const int use_pg = opt_pg_init(job, natm, xyz, at, &pgo, pg_com);
-    gdft_warm warm = { NULL, 0 };
+    gdft_scf_state scf_st = { 0 };
     const double oc = job->opt_conv > 0.0 ? job->opt_conv : 1.0;
     const double trmin = oc * GDFT_OPT_DMAX;
     const double tight_fmax = _OPT_TIGHT_FMAX_FAC * oc * GDFT_OPT_FMAX;
@@ -489,7 +489,7 @@ int gdft_opt_run(const gdft_job *job, double *xyz_out, gdft_opt_trace trace, voi
         double *dipd = want_fc ? gdft_take_zeros((size_t)(3 * dof) * sizeof(double)) : NULL;
         gdft_freq freq_buf = { .hess = h_cart, .dipd = dipd };
         gdft_res one = { .grad = got, .freq = want_fc ? &freq_buf : NULL, .states = states, .state_cap = state_cap, .prop = res->prop };
-        if ((want_fc && (!h_cart || !dipd)) || gdft_job_run(&pt, want_fc ? GDFT_FREQ : GDFT_FORCE, &warm, &one) != 0) {
+        if ((want_fc && (!h_cart || !dipd)) || gdft_job_run(&pt, want_fc ? GDFT_FREQ : GDFT_FORCE, &scf_st, &one) != 0) {
             status = -1;
             break;
         }
@@ -519,7 +519,7 @@ int gdft_opt_run(const gdft_job *job, double *xyz_out, gdft_opt_trace trace, voi
             break;
         double value = job->root > 0 ? one.energy_root : one.energy;
         if (job->opt_conical)
-            opt_conical_blend(job, &pt, &warm, states, state_cap, dof, &value, got, g_cart);
+            opt_conical_blend(job, &pt, &scf_st, states, state_cap, dof, &value, got, g_cart);
         opt_rigid_proj(natm, xyz, proj);
         opt_matmul(dof, dof, 1, proj, g_cart, g_proj);
         double w_upd = 1.0;
@@ -540,21 +540,21 @@ int gdft_opt_run(const gdft_job *job, double *xyz_out, gdft_opt_trace trace, voi
             e_best = value;
             memcpy(at_best, at, (size_t)dof * sizeof(double));
             memcpy(g_best, g_proj, (size_t)dof * sizeof(double));
-            if (warm.dens && warm.size > 0) {
-                if (warm.size > d_best_sz) {
-                    double *nb = realloc(d_best, (size_t)warm.size * sizeof(double));
+            if (scf_st.dm && scf_st.size > 0) {
+                if (scf_st.size > d_best_sz) {
+                    double *nb = realloc(d_best, (size_t)scf_st.size * sizeof(double));
                     if (nb)
-                        d_best = nb, d_best_sz = warm.size;
+                        d_best = nb, d_best_sz = scf_st.size;
                 }
-                if (d_best && warm.size <= d_best_sz)
-                    memcpy(d_best, warm.dens, (size_t)warm.size * sizeof(double));
+                if (d_best && scf_st.size <= d_best_sz)
+                    memcpy(d_best, scf_st.dm, (size_t)scf_st.size * sizeof(double));
             }
         }
         if (reject) {
             trust = trust_update(trust, 0.0, last_snorm, trmin, trmax);
             update = 0, m.diis_n = 0;
-            if (d_best && warm.dens && warm.size > 0 && warm.size <= d_best_sz)
-                memcpy(warm.dens, d_best, (size_t)warm.size * sizeof(double));
+            if (d_best && scf_st.dm && scf_st.size > 0 && scf_st.size <= d_best_sz)
+                memcpy(scf_st.dm, d_best, (size_t)scf_st.size * sizeof(double));
         }
         e_last = value;
         if (m.ic && gdft_ic_stale_tric(m.ic, &m.tric, m.nq, xyz)) {
@@ -635,7 +635,7 @@ int gdft_opt_run(const gdft_job *job, double *xyz_out, gdft_opt_trace trace, voi
     res->iters = total_scf;
     mdl_free(&m);
     free(d_best);
-    free(warm.dens);
+    free(scf_st.dm);
     gdft_arena_free(_am);
     return status;
 }
@@ -978,7 +978,7 @@ int gdft_opt_gpr_run(const gdft_job *job, const gdft_opt_gpr_cfg *cfg, double *x
     }
     memcpy(x, job->xyz, (size_t)dof * sizeof(double));
     const gdft_blas *bl = job->bl;
-    gdft_warm warm = { NULL, 0 };
+    gdft_scf_state scf_st = { 0 };
     int status = 0, converged = 0, steps = 0;
     double e_cur = 0.0, e_best = 1.0e30;
     double *x_best = gdft_take((size_t)dof * sizeof(double));
@@ -998,7 +998,7 @@ int gdft_opt_gpr_run(const gdft_job *job, const gdft_opt_gpr_cfg *cfg, double *x
             gdft_res one;
             memset(&one, 0, sizeof(one));
             one.grad = g;
-            status = gdft_job_run(&pt, GDFT_FORCE, &warm, &one);
+            status = gdft_job_run(&pt, GDFT_FORCE, &scf_st, &one);
             if (status == 0 && one.scf_unconv)
                 status = -1;
             e_cur = one.energy;
@@ -1112,7 +1112,7 @@ int gdft_opt_gpr_run(const gdft_job *job, const gdft_opt_gpr_cfg *cfg, double *x
         if (res->grad)
             memcpy(res->grad, g, (size_t)dof * sizeof(double));
     }
-    free(warm.dens);
+    free(scf_st.dm);
     gdft_gpr_free(&gp);
     { gdft_arena_free(_am); return status; }
 }
@@ -1509,7 +1509,7 @@ static int sella_pes_core(const gdft_blas *bl, const gdft_sella_cfg *cfg, gdft_o
 
 typedef struct {
     const gdft_job *job;
-    gdft_warm warm;
+    gdft_scf_state scf_st;
 } sella_job_ctx;
 
 static int sella_job_pes(int dof, const double *x, double *e, double *grad, void *vctx) {
@@ -1524,7 +1524,7 @@ static int sella_job_pes(int dof, const double *x, double *e, double *grad, void
     dj.on_td = NULL;
     gdft_res dr = { 0 };
     dr.grad = grad;
-    if (gdft_job_run(&dj, GDFT_FORCE, &c->warm, &dr) != 0)
+    if (gdft_job_run(&dj, GDFT_FORCE, &c->scf_st, &dr) != 0)
         return -1;
     *e = dr.energy;
     return 0;
@@ -1539,9 +1539,9 @@ int gdft_opt_sella_run(const gdft_job *job, const gdft_sella_cfg *cfg_opt, doubl
     cfg.dof = 3 * job->natm;
     if (cfg.nthreads <= 0)
         cfg.nthreads = job->nthreads;
-    sella_job_ctx ctx = { .job = job, .warm = { NULL, 0 } };
+    sella_job_ctx ctx = { .job = job, .scf_st = { 0 } };
     const int rc = sella_pes_core(job->bl, &cfg, sella_job_pes, &ctx, xyz_inout, out);
-    free(ctx.warm.dens);
+    free(ctx.scf_st.dm);
     return rc;
 }
 

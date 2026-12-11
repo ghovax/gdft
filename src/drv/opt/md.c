@@ -208,14 +208,14 @@ int gdft_md_run(const gdft_job *job, int admp, int nvt, int maxpoints, double st
     }
     uint64_t thermo_rng = job->md_seed ? (job->md_seed ^ 0x9e3779b97f4a7c15ULL) : 0x9e3779b97f4a7c15ULL;
 
-    gdft_warm warm = { NULL, 0 };
+    gdft_scf_state scf_st = { 0 };
     int status = 0, iters = 0;
     gdft_job pt = *job;
     pt.xyz = x;
     pt.ck = NULL, pt.ck_path = NULL, pt.on_scf = NULL, pt.on_td = NULL;
     gdft_res one = { .grad = g, .states = res->states, .state_cap = res->state_cap, .prop = res->prop };
     int scf_ok = 1;
-    if (gdft_job_run(&pt, GDFT_FORCE, &warm, &one) != 0 || one.scf_unconv) {
+    if (gdft_job_run(&pt, GDFT_FORCE, &scf_st, &one) != 0 || one.scf_unconv) {
         if (one.scf_unconv) {
             scf_ok = 0;
             res->scf_unconv = 1;
@@ -233,8 +233,8 @@ int gdft_md_run(const gdft_job *job, int admp, int nvt, int maxpoints, double st
     double *xl_p[XL_K] = { 0 };
     double *xl_next = NULL;
     int64_t xl_len = 0;
-    if (!status && warm.dens && warm.size > 0) {
-        xl_len = warm.size;
+    if (!status && scf_st.dm && scf_st.size > 0) {
+        xl_len = scf_st.size;
         int ok = 1;
         for (int k = 0; k < XL_K; k++) {
             xl_p[k] = gdft_take((size_t)xl_len * sizeof(double));
@@ -244,7 +244,7 @@ int gdft_md_run(const gdft_job *job, int admp, int nvt, int maxpoints, double st
         xl_next = gdft_take((size_t)xl_len * sizeof(double));
         if (ok && xl_next) {
             for (int k = 0; k < XL_K; k++)
-                memcpy(xl_p[k], warm.dens, (size_t)xl_len * sizeof(double));
+                memcpy(xl_p[k], scf_st.dm, (size_t)xl_len * sizeof(double));
         } else {
             for (int k = 0; k < XL_K; k++) {
                 xl_p[k] = NULL;
@@ -316,7 +316,7 @@ int gdft_md_run(const gdft_job *job, int admp, int nvt, int maxpoints, double st
             efict = 0.5 * mu_e * vp2;
         }
 
-        if (gdft_job_run(&pt, GDFT_FORCE, &warm, &one) != 0 || one.scf_unconv) {
+        if (gdft_job_run(&pt, GDFT_FORCE, &scf_st, &one) != 0 || one.scf_unconv) {
             if (one.scf_unconv) {
                 scf_ok = 0;
                 res->scf_unconv = 1;
@@ -326,8 +326,8 @@ int gdft_md_run(const gdft_job *job, int admp, int nvt, int maxpoints, double st
         }
         iters += one.iters;
         /* Propagate XL-BOMD auxiliary density P_{n+1} from converged ground-state density D_n */
-        if (xl_len > 0 && warm.dens && warm.size == xl_len) {
-            const double *dn = warm.dens;
+        if (xl_len > 0 && scf_st.dm && scf_st.size == xl_len) {
+            const double *dn = scf_st.dm;
             const double *p0 = xl_p[0], *p1 = xl_p[1];
 #pragma omp simd
             for (int64_t i = 0; i < xl_len; i++) {
@@ -340,7 +340,7 @@ int gdft_md_run(const gdft_job *job, int admp, int nvt, int maxpoints, double st
                 xl_p[k] = xl_p[k - 1];
             xl_p[0] = oldest;
             memcpy(xl_p[0], xl_next, (size_t)xl_len * sizeof(double));
-            memcpy(warm.dens, xl_next, (size_t)xl_len * sizeof(double));
+            memcpy(scf_st.dm, xl_next, (size_t)xl_len * sizeof(double));
         }
         ep = one.energy;
         for (int a = 0; a < natm; a++)
@@ -365,7 +365,7 @@ int gdft_md_run(const gdft_job *job, int admp, int nvt, int maxpoints, double st
     res->iters = iters;
     res->steps = nsteps;
     res->converged = (status == 0 && scf_ok);
-    free(warm.dens);
+    free(scf_st.dm);
     { gdft_arena_free(_am); return status; }
 }
 
@@ -1276,7 +1276,7 @@ int gdft_mash_run(const gdft_mash_cfg *cfg, gdft_na_pes_fn pes_fn, void *pes_ctx
 
 typedef struct {
     const gdft_job *job;
-    gdft_warm warm;
+    gdft_scf_state scf_st;
 } mash_job_ctx;
 
 static int mash_job_pes(int dof, int nstates, const double *x, double *e, double *grad, double *nacv, void *vctx) {
@@ -1304,7 +1304,7 @@ static int mash_job_pes(int dof, int nstates, const double *x, double *e, double
     gdft_res r0 = { 0 };
     r0.grad = grad;
     double mark = 0.0;
-    int rc = gdft_scf_run(&w, &dj, &m, is_dft ? &grid : NULL, &c->warm, 0, &r0, &mark);
+    int rc = gdft_scf_run(&w, &dj, &m, is_dft ? &grid : NULL, &c->scf_st, 0, &r0, &mark);
     if (rc == 0 && !r0.scf_unconv)
         rc = gdft_grad_run(&w, &dj, &m, is_dft ? &grid : NULL, &r0, &mark);
     if (rc == 0 && !r0.scf_unconv && dj.smd)
@@ -1387,9 +1387,9 @@ int gdft_mash_job_run(const gdft_job *job, int nstates, int init_state, int nste
     gdft_mash_cfg cfg = { .dof = dof, .nstates = nstates, .init_state = init_state, .nsteps = nsteps,
         .elec_substeps = 20, .n_traj = 1, .nthreads = 1, .seed = 42, .dt = dt,
         .mass = mass, .x0 = job->xyz, .v0 = v0 };
-    mash_job_ctx ctx = { .job = job, .warm = { NULL, 0 } };
+    mash_job_ctx ctx = { .job = job, .scf_st = { 0 } };
     const int rc = gdft_mash_run(&cfg, mash_job_pes, &ctx, out);
-    free(ctx.warm.dens);
+    free(ctx.scf_st.dm);
     { gdft_arena_free(_am); return rc; }
 }
 

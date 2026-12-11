@@ -354,7 +354,7 @@ static int tdh_first_order_rhs(td_op *op, const gdft_cphf_nuc *nuc, int x, int t
  * Unperturbed TDDFT root (omega, X, Y) via td_op_init + td_solve_roots.
  * Perturbed TDDFT response (X^{(x)}, Y^{(x)}) via GMRES with kxc (td_kern_dir).
  * Exact excited-state second derivatives assembled with point-group symmetry reduction
- *    using warm-started analytic excited-state gradient differentiation for exact 2e/XC
+ *    using density-carried analytic excited-state gradient differentiation for exact 2e/XC
  *    integral-derivative completeness (verified < 0.05 cm^-1 vs FD). */
 int gdft_td_hess_analytic(const void *wfn_ptr, const gdft_job *job, const void *mol_ptr, const void *grid_ptr,
     gdft_freq *freq) {
@@ -473,9 +473,9 @@ int gdft_td_hess_analytic(const void *wfn_ptr, const gdft_job *job, const void *
             status = gdft_mol_init(&dm, &dj);
             if (!status && job->func->is_dft)
                 gdft_grid_init_job(&dg, &dm, &dj, 1, dj.nthreads);
-            /* Warm-start density using first-order analytic CPHF density D(x) = D_0 + sgn*h*D_0^{(x)}! */
+            /* Initialize density using first-order analytic CPHF density D(x) = D_0 + sgn*h*D_0^{(x)}. */
             memcpy(wbuf, w->D, wlen * sizeof(double));
-            gdft_warm warm = { .dens = wbuf, .size = (int64_t)wlen };
+            gdft_scf_state scf_st = { .mode = GDFT_SCF_INIT_DENSITY, .dm = wbuf, .size = (int64_t)wlen };
             gdft_res dr = { .grad = sgn > 0 ? gp : gm };
             dr.state_cap = job->nstates > 0 ? job->nstates : GDFT_NSTATES;
             if (job->root > dr.state_cap)
@@ -486,7 +486,7 @@ int gdft_td_hess_analytic(const void *wfn_ptr, const gdft_job *job, const void *
                 status = -1;
             double mark_t = 0.0;
             if (!status)
-                status = gdft_scf_run(&dw, &dj, &dm, job->func->is_dft ? &dg : NULL, &warm, 1, &dr, &mark_t);
+                status = gdft_scf_run(&dw, &dj, &dm, job->func->is_dft ? &dg : NULL, &scf_st, 1, &dr, &mark_t);
             if (!status && dr.scf_unconv)
                 status = -1;
             if (!status)

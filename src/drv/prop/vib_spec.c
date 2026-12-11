@@ -110,18 +110,18 @@ static int vpt2_compute_f3f4(const gdft_job *job, const double *modes, const dou
     dj.on_td = NULL;
     if (dj.scf_err <= 0.0 || dj.scf_err > 1e-6)
         dj.scf_err = 1e-6;
-    gdft_warm warm = { NULL, 0 };
+    gdft_scf_state scf_st = { 0 };
     gdft_res r0 = { .grad = g0 };
-    int status = (gdft_job_run(&dj, GDFT_FORCE, &warm, &r0) != 0 || r0.scf_unconv) ? -1 : 0;
+    int status = (gdft_job_run(&dj, GDFT_FORCE, &scf_st, &r0) != 0 || r0.scf_unconv) ? -1 : 0;
     double *d_eq = NULL;
     int64_t d_eq_sz = 0;
-    if (!status && warm.dens && warm.size > 0) {
-        d_eq = gdft_take((size_t)warm.size * sizeof(double));
+    if (!status && scf_st.dm && scf_st.size > 0) {
+        d_eq = gdft_take((size_t)scf_st.size * sizeof(double));
         if (!d_eq)
             status = -1;
         else {
-            memcpy(d_eq, warm.dens, (size_t)warm.size * sizeof(double));
-            d_eq_sz = warm.size;
+            memcpy(d_eq, scf_st.dm, (size_t)scf_st.size * sizeof(double));
+            d_eq_sz = scf_st.size;
         }
     }
     int n_disp = 0;
@@ -178,11 +178,11 @@ static int vpt2_compute_f3f4(const gdft_job *job, const double *modes, const dou
                 xyz_p[a] = job->xyz[a] + step_v[a];
                 xyz_m[a] = job->xyz[a] - step_v[a];
             }
-            if (d_eq && warm.dens && warm.size == d_eq_sz)
-                memcpy(warm.dens, d_eq, (size_t)d_eq_sz * sizeof(double));
+            if (d_eq && scf_st.dm && scf_st.size == d_eq_sz)
+                memcpy(scf_st.dm, d_eq, (size_t)d_eq_sz * sizeof(double));
             gdft_res rp = { .grad = gp };
             dj.xyz = xyz_p;
-            if (gdft_job_run(&dj, GDFT_FORCE, &warm, &rp) != 0 || rp.scf_unconv) {
+            if (gdft_job_run(&dj, GDFT_FORCE, &scf_st, &rp) != 0 || rp.scf_unconv) {
                 status = -1;
                 break;
             }
@@ -191,11 +191,11 @@ static int vpt2_compute_f3f4(const gdft_job *job, const double *modes, const dou
                 /* Exact symmetry map: g(-Q_i) = O_g g(+Q_i), saving 50% of gradient evaluations. */
                 vpt2_apply_sym(&pgo, inv_g, gp, gm);
             } else {
-                if (d_eq && warm.dens && warm.size == d_eq_sz)
-                    memcpy(warm.dens, d_eq, (size_t)d_eq_sz * sizeof(double));
+                if (d_eq && scf_st.dm && scf_st.size == d_eq_sz)
+                    memcpy(scf_st.dm, d_eq, (size_t)d_eq_sz * sizeof(double));
                 gdft_res rm = { .grad = gm };
                 dj.xyz = xyz_m;
-                if (gdft_job_run(&dj, GDFT_FORCE, &warm, &rm) != 0 || rm.scf_unconv) {
+                if (gdft_job_run(&dj, GDFT_FORCE, &scf_st, &rm) != 0 || rm.scf_unconv) {
                     status = -1;
                     break;
                 }
@@ -223,7 +223,7 @@ static int vpt2_compute_f3f4(const gdft_job *job, const double *modes, const dou
     }
     if (n_disp_out)
         *n_disp_out = n_disp;
-    free(warm.dens);
+    free(scf_st.dm);
     gdft_pg_orbits_free(&pgo);
     gdft_arena_free(am);
     return status;
