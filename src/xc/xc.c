@@ -182,7 +182,6 @@ typedef struct {
     int64_t stride;
     int64_t max_na, max_np;
     double dens_cut;
-    int any_uncached;
     int thrs;
     _Alignas(GDFT_CACHELINE) int64_t next;
     _Alignas(GDFT_CACHELINE) int failed;
@@ -2975,23 +2974,23 @@ int eval_scr(eval_t *restrict e, const gdft_xcbas *restrict b, int order) {
     return e->phi && e->mono && e->fns && e->shs && e->geom;
 }
 
-static int64_t eval_scr_need(const gdft_xcbas *restrict b, int order, int64_t max_na, int64_t max_np, int any_uncached) {
+static int64_t eval_scr_need(const gdft_xcbas *restrict b, int order, int64_t max_na, int64_t max_np) {
     const int64_t np = max_np > 0 ? max_np : 1;
-    const int64_t na_phi = any_uncached ? b->nao : (max_na > 0 ? max_na : 1);
+    const int64_t na_phi = max_na > 0 ? max_na : 1;
     const int64_t nphi = comp_cnt(order) * na_phi * np;
-    const int64_t nmono = any_uncached ? b->nmono_tot * np : 1;
-    const int64_t nsh = any_uncached && b->nshell > 0 ? b->nshell : 1;
+    const int64_t nmono = b->nmono_tot * np;
+    const int64_t nsh = b->nshell > 0 ? b->nshell : 1;
     const int64_t nfn = b->nao > 0 ? b->nao : 1;
     return (nphi > 0 ? nphi : 1) + (nmono > 0 ? nmono : 1) + 2 * nfn + nsh;
 }
 
 static double *eval_scr_bind(eval_t *restrict e, double *buf, const gdft_xcbas *restrict b, int order, int64_t max_na,
-    int64_t max_np, int any_uncached) {
+    int64_t max_np) {
     const int64_t np = max_np > 0 ? max_np : 1;
-    const int64_t na_phi = any_uncached ? b->nao : (max_na > 0 ? max_na : 1);
+    const int64_t na_phi = max_na > 0 ? max_na : 1;
     const int64_t nphi = comp_cnt(order) * na_phi * np;
-    const int64_t nmono = any_uncached ? b->nmono_tot * np : 1;
-    const int64_t nsh = any_uncached && b->nshell > 0 ? b->nshell : 1;
+    const int64_t nmono = b->nmono_tot * np;
+    const int64_t nsh = b->nshell > 0 ? b->nshell : 1;
     const int64_t nfn = b->nao > 0 ? b->nao : 1;
     e->phi = buf; buf += (nphi > 0 ? nphi : 1);
     e->mono = buf; buf += (nmono > 0 ? nmono : 1);
@@ -3015,10 +3014,9 @@ void blk_pts(const gdft_xcgrid *restrict g, int64_t blk, double *xyz, int64_t *r
 static void eval_blk_kept(const gdft_xcbas *b, const double *xyz, int64_t np, int order, double *restrict phi,
     const int64_t *shs, int64_t nact_sh, const int64_t *restrict keep_fns, int64_t kept, double *restrict monos);
 
-static void eval_kept(const gdft_xcbas *restrict b, const gdft_xcgrid *restrict g, eval_t *restrict e, int64_t blk, int order, double *out) {
-    double xyz[3 * CHUNK] _XC_ALIGN;
-    int64_t np, nshell = 0, geom = 0, fi = 0;
-    blk_pts(g, blk, xyz, &np);
+static void eval_kept_pts(const gdft_xcbas *restrict b, const gdft_xcgrid *restrict g, eval_t *restrict e, int64_t blk,
+    const double *restrict xyz, int64_t np, int order, double *out) {
+    int64_t nshell = 0, geom = 0, fi = 0;
     const int64_t kept = g->act[blk];
     int64_t s0 = 0, hi = b->nshell;
     if (kept > 0) {
@@ -3048,18 +3046,37 @@ static void eval_kept(const gdft_xcbas *restrict b, const gdft_xcgrid *restrict 
     eval_blk_kept(b, xyz, np, order, out, e->shs, nshell, e->fns, kept, e->mono);
 }
 
-/* Basis values of one block with derivatives up to order (component stride na * np) and its function list in
- * e->functions, from the cache when it holds them. */
+/* Basis values of one block with derivatives up to order (component stride na * np) and its function list in e->fns. */
 const double *blk_bas(const gdft_xcbas *b, const gdft_xcgrid *g, eval_t *e, int64_t blk, int order, int64_t *na,
     int64_t *np) {
     *np = g->blks[blk + 1] - g->blks[blk];
     *na = g->act[blk];
-    if (*na == 0)
+    if (*na == 0 || *np == 0)
         return NULL;
     memcpy(e->fns, g->fns + g->starts[blk], (size_t)*na * sizeof(int64_t));
-    if (g->cache && order <= g->cache_ord && g->offs[blk] >= 0)
-        return g->cache + g->offs[blk];
-    eval_kept(b, g, e, blk, order, e->phi);
+    double xyz[3 * CHUNK] _XC_ALIGN;
+    int64_t npt;
+    blk_pts(g, blk, xyz, &npt);
+    eval_kept_pts(b, g, e, blk, xyz, npt, order, e->phi);
+    return e->phi;
+}
+
+/* Basis values evaluated directly on the indexed active subset of points in a block. */
+static const double *blk_bas_idx(const gdft_xcbas *b, const gdft_xcgrid *g, eval_t *e, int64_t blk, int order,
+    const int64_t *restrict pidx, int64_t np_use, int64_t *na) {
+    *na = g->act[blk];
+    if (*na == 0 || np_use == 0)
+        return NULL;
+    memcpy(e->fns, g->fns + g->starts[blk], (size_t)*na * sizeof(int64_t));
+    double xyz[3 * CHUNK] _XC_ALIGN;
+    const int64_t h0 = g->blks[blk];
+    for (int64_t q = 0; q < np_use; q++) {
+        const int64_t p = h0 + pidx[q];
+        xyz[q] = g->pts[3 * p + 0];
+        xyz[CHUNK + q] = g->pts[3 * p + 1];
+        xyz[2 * CHUNK + q] = g->pts[3 * p + 2];
+    }
+    eval_kept_pts(b, g, e, blk, xyz, np_use, order, e->phi);
     return e->phi;
 }
 
@@ -3141,31 +3158,6 @@ int gdft_xc_select(const gdft_xcbas *restrict b, const gdft_xcgrid *restrict g, 
     return job.failed;
 }
 
-static void fill_wrk(void *ctx, int thr) {
-    (void)thr;
-    grid_job_t *job = ctx;
-    const gdft_xcbas *b = job->b;
-    const gdft_xcgrid *g = job->g;
-    eval_t e;
-    if (!eval_scr(&e, b, (int)g->cache_ord)) {
-        job->failed = 1;
-        return;
-    }
-    FOR_EACH(blk, job->next, g->nblk) {
-        if (g->offs[blk] < 0 || !g->act[blk])
-            continue;
-        memcpy(e.fns, g->fns + g->starts[blk], (size_t)g->act[blk] * sizeof(int64_t));
-        eval_kept(b, g, &e, blk, (int)g->cache_ord, g->cache + g->offs[blk]);
-    }
-}
-
-int gdft_xc_cache(const gdft_xcbas *restrict b, const gdft_xcgrid *restrict g, int nthreads) {
-    GDFT_SPAN_FN("xc");
-    grid_job_t job = { .b = b, .g = g };
-    parallel_run(nthreads, fill_wrk, &job);
-    return job.failed;
-}
-
 typedef struct {
     const gdft_xcbas *b;
     const gdft_xcgrid *g;
@@ -3183,12 +3175,12 @@ static void sel_cache_wrk(void *ctx, int thr) {
     const int order = g->cache_ord > 0 ? 1 : 0;
     const int ncomp = (int)comp_cnt(order);
     eval_t e;
-    double *wbuf = fscr(0, eval_scr_need(b, order, b->nao, CHUNK, 1));
+    double *wbuf = fscr(0, eval_scr_need(b, order, b->nao, CHUNK));
     if (!wbuf) {
         job->failed = 1;
         return;
     }
-    eval_scr_bind(&e, wbuf, b, order, b->nao, CHUNK, 1);
+    eval_scr_bind(&e, wbuf, b, order, b->nao, CHUNK);
     FOR_EACH(blk, job->next, g->nblk) {
         double xyz[3 * CHUNK] _XC_ALIGN;
         int64_t np, nshell = 0, kept = 0;
@@ -6283,7 +6275,7 @@ static void vpot_wrk(void *ctx, int thr) {
     const int64_t zcap = (level == MGGA ? 3 : 1) * nspin;
     const int64_t zlen = zcap * max_na * max_np;
     const int64_t vlen = nspin * max_na * max_na;
-    const int64_t wneed = zlen + vlen + eval_scr_need(job->basis, order, max_na, max_np, job->any_uncached)
+    const int64_t wneed = zlen + vlen + eval_scr_need(job->basis, order, max_na, max_np)
         + dens_scr_need(max_na, max_np, max_no, nspin, level);
     double *wbuf = fscr(0, wneed);
     if (!wbuf) {
@@ -6292,7 +6284,7 @@ static void vpot_wrk(void *ctx, int thr) {
     }
     double *z = wbuf;
     double *vsub = z + zlen;
-    double *cur = eval_scr_bind(&e, vsub + vlen, job->basis, order, max_na, max_np, job->any_uncached);
+    double *cur = eval_scr_bind(&e, vsub + vlen, job->basis, order, max_na, max_np);
     dens_scr_bind(&s, cur, max_na, max_np, max_no, nspin, level);
     FOR_EACH(blk, job->next, grid->nblk) {
         int64_t na, np;
@@ -6766,16 +6758,12 @@ int gdft_xc_vpot_cut(const gdft_xcbas *restrict basis, const gdft_xcgrid *restri
     GDFT_SPAN_FN("xc");
     const int64_t n = basis->nao, n2 = n * n;
     const int64_t stride = gdft_pad_dbl(nspin * n2);
-    const int order = level ? 1 : 0;
     int64_t max_na = 0, max_np = 0;
-    int any_uncached = 0;
     for (int64_t blk = 0; blk < grid->nblk; blk++) {
         const int64_t na = grid->act[blk];
         const int64_t np = grid->blks[blk + 1] - grid->blks[blk];
         if (na > max_na) max_na = na;
         if (np > max_np) max_np = np;
-        if (na > 0 && (!grid->cache || order > grid->cache_ord || grid->offs[blk] < 0))
-            any_uncached = 1;
     }
     if (n == 0 || max_na == 0 || max_np == 0) {
         if (n > 0)
@@ -6856,7 +6844,7 @@ int gdft_xc_vpot_cut(const gdft_xcbas *restrict basis, const gdft_xcgrid *restri
             }
         }
     }
-    pass_t job = { .basis = basis, .grid = grid, .xc = xc, .blas = blas, .k = consts(), .nmat = nspin, .level = level, .dens = dens, .d_row_max = d_row_max, .d_max = d_max, .occ = use_occ, .nocc = use_nocc, .parts = parts, .sums = sums, .stride = stride, .max_na = max_na, .max_np = max_np, .dens_cut = dens_cut > 0.0 ? dens_cut : _XC_DENS_CUT, .any_uncached = any_uncached, .failed = !parts };
+    pass_t job = { .basis = basis, .grid = grid, .xc = xc, .blas = blas, .k = consts(), .nmat = nspin, .level = level, .dens = dens, .d_row_max = d_row_max, .d_max = d_max, .occ = use_occ, .nocc = use_nocc, .parts = parts, .sums = sums, .stride = stride, .max_na = max_na, .max_np = max_np, .dens_cut = dens_cut > 0.0 ? dens_cut : _XC_DENS_CUT, .failed = !parts };
     if (!job.failed && use_occ && use_nocc && n > 0) {
         int64_t tot_w = 0;
         int64_t nw[2] = { 0, 0 };
@@ -6985,7 +6973,39 @@ static void vpot_inc_accum_blk(const pass_t *job, eval_t *e, dens_t *s, double *
                     idx[na_act++] = i;
             if (na_act == 0)
                 return;
-            if (na_act * 16 < na * 15) {
+            int64_t pidx[CHUNK];
+            int64_t np_w = 0;
+            for (int64_t p = 0; p < np; p++) {
+                double mag = fabs(wuse[0].v0[p]);
+                if (level >= GGA)
+                    mag += fabs(wuse[0].vg[0][p]) + fabs(wuse[0].vg[1][p]) + fabs(wuse[0].vg[2][p]);
+                if (mag > 0.0)
+                    pidx[np_w++] = p;
+            }
+            if (np_w == 0)
+                return;
+            int64_t np_use = np;
+            if (np_w < np) {
+                double *phi_c = s->x;
+                int64_t *fns_c = e->geom;
+                for (int64_t k = 0; k < na_act; k++) {
+                    const int64_t i = idx[k];
+                    fns_c[k] = e->fns[i];
+                    const double *restrict ps = phi + i * np;
+                    const double *restrict zs = z + i * np;
+                    double *restrict pd = phi_c + k * np_w;
+                    double *restrict zd = z + k * np_w;
+                    for (int64_t q = 0; q < np_w; q++) {
+                        const int64_t p = pidx[q];
+                        pd[q] = ps[p];
+                        zd[q] = zs[p];
+                    }
+                }
+                phi_use = phi_c;
+                fns_use = fns_c;
+                n_use = na_act;
+                np_use = np_w;
+            } else if (na_act * 16 < na * 15) {
                 double *phi_c = s->x;
                 int64_t *fns_c = e->geom;
                 for (int64_t k = 0; k < na_act; k++) {
@@ -6999,7 +7019,7 @@ static void vpot_inc_accum_blk(const pass_t *job, eval_t *e, dens_t *s, double *
                 fns_use = fns_c;
                 n_use = na_act;
             }
-            job->blas->dgemm(ROW_MAJOR, NO_TRANS, TRANS, n_use, n_use, np, 1.0, phi_use, np, z, np, 0.0, vsub, n_use);
+            job->blas->dgemm(ROW_MAJOR, NO_TRANS, TRANS, n_use, n_use, np_use, 1.0, phi_use, np_use, z, np_use, 0.0, vsub, n_use);
             if (n_use == n)
                 scatter_sym_lower_full(n, vsub, mine);
             else
@@ -7089,7 +7109,7 @@ static void vpot_inc_wrk(void *ctx, int thr) {
     const int64_t zcap = (level == MGGA ? 3 : 1) * nspin;
     const int64_t zlen = zcap * max_na * max_np;
     const int64_t vlen = nspin * max_na * max_na;
-    const int64_t wneed = zlen + vlen + max_na + eval_scr_need(job->basis, order, max_na, max_np, job->any_uncached)
+    const int64_t wneed = zlen + vlen + max_na + eval_scr_need(job->basis, order, max_na, max_np)
         + dens_scr_need(max_na, max_np, max_no, nspin, level);
     double *wbuf = fscr(0, wneed);
     if (!wbuf) {
@@ -7099,7 +7119,7 @@ static void vpot_inc_wrk(void *ctx, int thr) {
     double *z = wbuf;
     double *vsub = z + zlen;
     double *zmax_buf = vsub + vlen;
-    double *cur = eval_scr_bind(&e, zmax_buf + max_na, job->basis, order, max_na, max_np, job->any_uncached);
+    double *cur = eval_scr_bind(&e, zmax_buf + max_na, job->basis, order, max_na, max_np);
     dens_scr_bind(&s, cur, max_na, max_np, max_no, nspin, level);
     const double dcut = job->dens_cut > 0.0 ? job->dens_cut : _XC_DENS_CUT;
     FOR_EACH(blk, job->next, grid->nblk) {
@@ -7321,16 +7341,12 @@ int gdft_xc_vpot_inc_cut(const gdft_xcbas *restrict basis, const gdft_xcgrid *re
     GDFT_SPAN_FN("xc");
     const int64_t n = basis->nao, n2 = n * n, npt = grid->nblk > 0 ? grid->blks[grid->nblk] : 0;
     const int64_t stride = gdft_pad_dbl(nspin * n2);
-    const int order = level ? 1 : 0;
     int64_t max_na = 0, max_np = 0;
-    int any_uncached = 0;
     for (int64_t blk = 0; blk < grid->nblk; blk++) {
         const int64_t na = grid->act[blk];
         const int64_t np = grid->blks[blk + 1] - grid->blks[blk];
         if (na > max_na) max_na = na;
         if (np > max_np) max_np = np;
-        if (na > 0 && (!grid->cache || order > grid->cache_ord || grid->offs[blk] < 0))
-            any_uncached = 1;
     }
     if (n == 0 || max_na == 0 || max_np == 0 || npt == 0) {
         if (n > 0)
@@ -7425,7 +7441,7 @@ int gdft_xc_vpot_inc_cut(const gdft_xcbas *restrict basis, const gdft_xcgrid *re
             .level = level, .dens = dens, .d_row_max = d_row_max, .d_max = d_max, .occ = use_occ,
             .nocc = use_nocc, .parts = parts, .sums = sums, .stride = stride, .max_na = max_na,
             .max_np = max_np, .dens_cut = dens_cut > 0.0 ? dens_cut : _XC_DENS_CUT,
-            .any_uncached = any_uncached, .failed = 0 },
+            .failed = 0 },
         .inc = inc,
         .dd_row_max = dd_row_max,
         .inc_mode = inc_mode
@@ -7622,17 +7638,6 @@ static void resp_apply_direct(int64_t dim, int64_t nc, int64_t span, int64_t np,
     }
 }
 
-static void resp_compact_phi(const double *src, int64_t nphi, int64_t na, int64_t np,
-    const int64_t *restrict pidx, int64_t np_act, double *dst) {
-    const int64_t rows = nphi * na;
-    for (int64_t r = 0; r < rows; r++) {
-        const double *s = src + r * np;
-        double *d = dst + r * np_act;
-        for (int64_t q = 0; q < np_act; q++)
-            d[q] = s[pidx[q]];
-    }
-}
-
 static void resp_apply_ksub(int64_t dim, int64_t nc, int64_t span, int64_t np,
     const double *restrict ksub, const double *restrict drho, double *restrict vpot) {
     for (int64_t t = 0; t < span; t++) {
@@ -7820,13 +7825,13 @@ static void resp_wrk(void *ctx, int thr) {
     const int64_t zscr = (level == 1) ? 3 * max_na : 0;
     const int64_t work = most * max_na + nchan * nphi * most * max_np + 2 * rows * max_na
         + lt_cap + a_cap + mz_cap + 2 * kv_cap + ksub_cap + zscr;
-    const int64_t eneed = eval_scr_need(b, gga, max_na, max_np, job->pass.any_uncached);
+    const int64_t eneed = eval_scr_need(b, gga, max_na, max_np);
     double *base = fscr(0, work + eneed);
     if (!base) {
         job->pass.failed = 1;
         return;
     }
-    eval_scr_bind(&e, base + work, b, gga, max_na, max_np, job->pass.any_uncached);
+    eval_scr_bind(&e, base + work, b, gga, max_na, max_np);
     double *csub = base;
     double *psi = csub + most * max_na;
     double *lsub = psi + nchan * nphi * most * max_np;
@@ -7851,13 +7856,11 @@ static void resp_wrk(void *ctx, int thr) {
         const int64_t np_use = resp_pack_kernel(dim, nc, np, h0, npt, count > 2, r->kernel, grid->wts + h0, ksub, pidx);
         if (np_use == 0)
             continue;
-        const double *phi = blk_bas(b, grid, &e, blk, gga, &na, &np);
+        const double *phi = np_use < np
+            ? blk_bas_idx(b, grid, &e, blk, gga, pidx, np_use, &na)
+            : blk_bas(b, grid, &e, blk, gga, &na, &np);
         if (!phi)
             continue;
-        if (np_use < np) {
-            resp_compact_phi(phi, nphi, na, np, pidx, np_use, e.phi);
-            phi = e.phi;
-        }
         const int64_t cs = na * np_use;
         for (int64_t c = 0; c < nchan; c++) {
             const int64_t o = no[c];
@@ -7945,11 +7948,8 @@ static void resp_wrk(void *ctx, int thr) {
                             mz + t * cs, pmax, zmax, t > 0);
                     }
                     blas->dgemm(ROW_MAJOR, NO_TRANS, TRANS, mrows, na, np_use, 1.0, a, np_use, phi, np_use, 0.0, rsub, na);
-                    double ps_top = 0.0;
-                    for (int64_t ip = 0; ip < o * np_use; ip++) {
-                        const double av = fabs(ps[ip]);
-                        if (av > ps_top) ps_top = av;
-                    }
+                    double ps_tmp;
+                    const double ps_top = xc_row_absmax(ps, 1, o * np_use, &ps_tmp);
                     const double zthr = _XC_VPOT_ROW_CUT / (double)np_use;
                     int64_t na_act = 0;
                     for (int64_t mu = 0; mu < na; mu++)
@@ -7957,26 +7957,28 @@ static void resp_wrk(void *ctx, int thr) {
                             ridx[na_act++] = mu;
                     if (na_act > 0) {
                         const int compact = na_act * 16 < na * 15;
-                        const int64_t n_use = compact ? na_act : na;
-                        if (compact) {
+                        if (!compact) {
+                            for (int64_t t = 0; t < span; t++)
+                                blas->dgemm(ROW_MAJOR, NO_TRANS, TRANS, o, na, np_use, 1.0, ps, np_use,
+                                    mz + t * cs, np_use, 1.0, rsub + t * o * na, na);
+                        } else {
                             for (int64_t t = 0; t < span; t++) {
-                                double *zd = mz + t * n_use * np_use;
+                                double *zd = mz + t * na_act * np_use;
                                 const double *zs = mz + t * cs;
-                                for (int64_t k = 0; k < n_use; k++) {
+                                for (int64_t k = 0; k < na_act; k++) {
                                     const int64_t mu = ridx[k];
                                     if (zd + k * np_use != zs + mu * np_use)
                                         memmove(zd + k * np_use, zs + mu * np_use, (size_t)np_use * sizeof(double));
                                 }
-                            }
-                        }
-                        blas->dgemm(ROW_MAJOR, NO_TRANS, TRANS, span * n_use, o, np_use, 1.0, mz, np_use, ps, np_use, 0.0, lt, o);
-                        for (int64_t t = 0; t < span; t++) {
-                            const double *restrict lt_t = lt + t * n_use * o;
-                            double *restrict rs_t = rsub + t * o * na;
-                            for (int64_t k = 0; k < n_use; k++) {
-                                const int64_t mu = compact ? ridx[k] : k;
-                                for (int64_t i = 0; i < o; i++)
-                                    rs_t[i * na + mu] += lt_t[k * o + i];
+                                blas->dgemm(ROW_MAJOR, NO_TRANS, TRANS, o, na_act, np_use, 1.0, ps, np_use,
+                                    zd, np_use, 0.0, lt, na_act);
+                                double *restrict rs_t = rsub + t * o * na;
+                                for (int64_t i = 0; i < o; i++) {
+                                    double *restrict rr = rs_t + i * na;
+                                    const double *restrict lr = lt + i * na_act;
+                                    for (int64_t k = 0; k < na_act; k++)
+                                        rr[ridx[k]] += lr[k];
+                                }
                             }
                         }
                     }
@@ -8024,17 +8026,13 @@ int gdft_xc_resp(const gdft_xcbas *restrict basis, const gdft_xcgrid *restrict g
     GDFT_SPAN_N("count", count);
     const int64_t n = basis->nao;
     int64_t max_na = 0, max_np = 0;
-    int any_uncached = 0;
-    const int order = gga > 0 ? 1 : 0;
     for (int64_t blk = 0; blk < grid->nblk; blk++) {
         const int64_t na = grid->act[blk];
         if (na > max_na) max_na = na;
         const int64_t np = grid->blks[blk + 1] - grid->blks[blk];
         if (np > max_np) max_np = np;
-        if (na > 0 && (!grid->cache || order > grid->cache_ord || grid->offs[blk] < 0))
-            any_uncached = 1;
     }
-    resp_job_t job = { .pass = { .basis = basis, .grid = grid, .blas = blas, .level = gga, .any_uncached = any_uncached },
+    resp_job_t job = { .pass = { .basis = basis, .grid = grid, .blas = blas, .level = gga },
         .r = { .no = no, .cnt = count, .nchan = nchan, .occ = occ_ptrs, .left = left, .kernel = kernel,
             .bat = (batch > 0 && batch < count ? batch : count) > 32 ? 32 : (batch > 0 && batch < count ? batch : count), .max_na = max_na, .max_np = max_np } };
     for (int64_t c = 0; c < nchan; c++) {
@@ -8206,7 +8204,7 @@ static void resp_ao_wrk(void *ctx, int thr) {
     const resp_ao_t *r = &job->r;
     const int ns = r->ns;
     const int64_t count = r->cnt, batch = r->bat, n = b->nao, nn = n * n;
-    const int64_t nc = level == 2 ? 5 : (gga ? 4 : 1), nphi = gga ? 4 : 1, dim = (int64_t)ns * nc;
+    const int64_t nc = level == 2 ? 5 : (gga ? 4 : 1), dim = (int64_t)ns * nc;
     const int64_t max_na = r->max_na, max_np = r->max_np;
     double *mine = (double *)job->pass.parts + (size_t)thr * job->pass.stride;
     memset(mine, 0, (size_t)job->pass.stride * sizeof(double));
@@ -8216,13 +8214,13 @@ static void resp_ao_wrk(void *ctx, int thr) {
     const int64_t ksub_cap = dim * dim * max_np;
     const int64_t ak_cap = (level == 2) ? alen : 0;
     const int64_t work = batch * max_na * max_na + 2 * alen + ak_cap + 2 * flen + ksub_cap + 3 * max_na;
-    const int64_t eneed = eval_scr_need(b, gga, max_na, max_np, job->pass.any_uncached);
+    const int64_t eneed = eval_scr_need(b, gga, max_na, max_np);
     double *base = fscr(0, work + eneed);
     if (!base) {
         job->pass.failed = 1;
         return;
     }
-    eval_scr_bind(&e, base + work, b, gga, max_na, max_np, job->pass.any_uncached);
+    eval_scr_bind(&e, base + work, b, gga, max_na, max_np);
     double *psub = base;
     double *a = psub + batch * max_na * max_na;
     double *z = a + alen;
@@ -8244,13 +8242,11 @@ static void resp_ao_wrk(void *ctx, int thr) {
         const int64_t np_use = resp_pack_kernel(dim, nc, np, h0, npt, count > 2, r->kernel, grid->wts + h0, ksub, pidx);
         if (np_use == 0)
             continue;
-        const double *phi = blk_bas(b, grid, &e, blk, gga, &na, &np);
+        const double *phi = np_use < np
+            ? blk_bas_idx(b, grid, &e, blk, gga, pidx, np_use, &na)
+            : blk_bas(b, grid, &e, blk, gga, &na, &np);
         if (!phi)
             continue;
-        if (np_use < np) {
-            resp_compact_phi(phi, nphi, na, np, pidx, np_use, e.phi);
-            phi = e.phi;
-        }
         const int64_t cs = na * np_use;
         for (int64_t t0 = 0; t0 < count; t0 += batch) {
             const int64_t span = count - t0 < batch ? count - t0 : batch;
@@ -8402,15 +8398,11 @@ int gdft_xc_resp_ao(const gdft_xcbas *restrict basis, const gdft_xcgrid *restric
     GDFT_SPAN_N("count", count);
     const int64_t n = basis->nao, nn = n * n, nmat = (int64_t)nspin * count, tot = nmat * nn;
     int64_t max_na = 0, max_np = 0;
-    int any_uncached = 0;
-    const int order = gga > 0 ? 1 : 0;
     for (int64_t blk = 0; blk < grid->nblk; blk++) {
         const int64_t na = grid->act[blk];
         if (na > max_na) max_na = na;
         const int64_t np = grid->blks[blk + 1] - grid->blks[blk];
         if (np > max_np) max_np = np;
-        if (na > 0 && (!grid->cache || order > grid->cache_ord || grid->offs[blk] < 0))
-            any_uncached = 1;
     }
     if (tot == 0 || max_na == 0 || max_np == 0) {
         if (tot > 0)
@@ -8418,7 +8410,7 @@ int gdft_xc_resp_ao(const gdft_xcbas *restrict basis, const gdft_xcgrid *restric
         return 0;
     }
     const gdft_mark rmk = gdft_arena_mark();
-    resp_ao_job_t job = { .pass = { .basis = basis, .grid = grid, .blas = blas, .level = gga, .any_uncached = any_uncached },
+    resp_ao_job_t job = { .pass = { .basis = basis, .grid = grid, .blas = blas, .level = gga },
         .r = { .sym = sym, .kernel = kernel, .cnt = count, .bat = (batch > 0 && batch < count ? batch : count) > 4 ? 4 : (batch > 0 && batch < count ? batch : count),
             .max_na = max_na, .max_np = max_np, .ns = nspin } };
     job.pass.parts = gdft_take((size_t)nthreads * (size_t)tot * sizeof(double));

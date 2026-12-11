@@ -6900,10 +6900,6 @@ def _bind():
         fn = getattr(LIB_GDFT, "gdft_xc_bas_proj")
         fn.restype = ctypes.c_int
         fn.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_double), ctypes.c_int64, ctypes.c_int64, ctypes.c_int, ctypes.c_int, ctypes.POINTER(ctypes.c_int64), ctypes.c_int64, ctypes.c_int64, ctypes.POINTER(ctypes.c_int64), ctypes.c_int64, ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_double), ctypes.c_int, ctypes.POINTER(ctypes.c_double)]
-    if hasattr(LIB_GDFT, "gdft_xc_cache"):
-        fn = getattr(LIB_GDFT, "gdft_xc_cache")
-        fn.restype = ctypes.c_int
-        fn.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int]
     if hasattr(LIB_GDFT, "gdft_xc_combine"):
         fn = getattr(LIB_GDFT, "gdft_xc_combine")
         fn.restype = None

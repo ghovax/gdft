@@ -267,11 +267,6 @@ int main(void) {
     ASSERT_EQ(gdft_xc_select(&basis, &grid, 1, 1e-6, g_fns, g_act), 0);
     ASSERT_TRUE(g_act[0] > 0 && g_act[1] > 0);
     g_starts[1] = g_act[0];
-    g_offs[0] = 0;
-    g_offs[1] = g_act[0] * 4 * 2;
-    double g_cache[2 * 4 * 4] = { 0 };
-    grid.cache = g_cache;
-    ASSERT_EQ(gdft_xc_cache(&basis, &grid, 1), 0);
 
     /* gdft_xc_dens (LDA, GGA, MGGA) */
     const double dens1[4] = { 1.0, 0.2, 0.2, 1.0 };

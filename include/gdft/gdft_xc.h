@@ -192,14 +192,6 @@ int gdft_xc_scr(const void *b, const void *g, int nthreads, int64_t *act);
  */
 int gdft_xc_select(const void *b, const void *g, int nthreads, double cut, int64_t *fns, int64_t *act);
 /**
- * @brief Precompute and cache screened AO basis values across all grid blocks.
- * @param[in] b Pointer to the `Basis` descriptor.
- * @param[in,out] g Pointer to the `Grid` descriptor whose basis cache is populated.
- * @param[in] nthreads Number of worker threads.
- * @return 0 on success, or non-zero if caching failed.
- */
-int gdft_xc_cache(const void *b, const void *g, int nthreads);
-/**
  * @brief Return the float32 workspace element count required by `gdft_xc_nuc`.
  * @param[in] n Number of AO basis functions.
  * @param[in] natom Number of atoms.
