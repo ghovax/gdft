@@ -3,6 +3,7 @@
 #include "gdft_arena.h"
 #include "gdft_boys.h"
 #include "gdft_diel.h"
+#include "gdft/gdft_api.h"
 #include <math.h>
 #include <string.h>
 
@@ -100,6 +101,9 @@ int gdft_boys_prop_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m
     const int natm = m->natm;
     if (no <= 0)
         return 0;
+    const int64_t max_lmo = (int64_t)(sizeof(spec->boys_ncent) / sizeof(spec->boys_ncent[0]));
+    if (no > max_lmo)
+        return GDFT_ERR_ALLOC;
 
     double *dip = gdft_vec_ints(job->ci->r, m, m->env, 3, job->nthreads);
     double *ovlp = gdft_vec_ints(job->ci->ovlp, m, m->env, 1, job->nthreads);
@@ -116,6 +120,12 @@ int gdft_boys_prop_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m
     int64_t *ao_atm = gdft_take((size_t)n * sizeof(int64_t));
     int *ncent = gdft_take((size_t)no * sizeof(int));
     int *cent = gdft_take((size_t)(no * 2) * sizeof(int));
+    if (!c_occ || !lmo || !pop || !ao_atm || !ncent || !cent) {
+        gdft_arena_free(mark);
+        free(dip);
+        free(ovlp);
+        return GDFT_ERR_ALLOC;
+    }
 
     for (int64_t mu = 0; mu < n; mu++) {
         ao_atm[mu] = m->sh_atm[m->ao_sh[mu]];
@@ -131,8 +141,7 @@ int gdft_boys_prop_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m
         spec->boys_spread = (double)spread; /* api double */
         spec->boys_nocc = (int)no;
         spec->boys_iters = iters;
-        const int cap = (int)(no < 512 ? no : 512);
-        for (int i = 0; i < cap; i++) {
+        for (int64_t i = 0; i < no; i++) {
             spec->boys_ncent[i] = ncent[i];
             spec->boys_cent[i * 2 + 0] = cent[i * 2 + 0];
             spec->boys_cent[i * 2 + 1] = cent[i * 2 + 1];

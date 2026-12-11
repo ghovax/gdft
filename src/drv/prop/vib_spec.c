@@ -18,6 +18,7 @@ static const double _VPT2_DQ = 0.05;
 static const double _VPT2_WMIN_CM = 10.0;
 static const double _VPT2_SYM_TOL = 1e-4;
 static const double _GVPT2_DEF_K22 = 100.0;
+static const double _VPT2_DEF_SCF_ERR = 1e-6;
 
 /* Membership mask of the RedDim active set allocated on the caller's active arena; NULL job, non-positive count
  * or NULL indices mean every mode is active. Returns NULL on OOM or out-of-range indices. */
@@ -108,8 +109,8 @@ static int vpt2_compute_f3f4(const gdft_job *job, const double *modes, const dou
     dj.ck_path = NULL;
     dj.on_scf = NULL;
     dj.on_td = NULL;
-    if (dj.scf_err <= 0.0 || dj.scf_err > 1e-6)
-        dj.scf_err = 1e-6;
+    if (dj.scf_err <= 0.0)
+        dj.scf_err = _VPT2_DEF_SCF_ERR;
     gdft_scf_state scf_st = { 0 };
     gdft_res r0 = { .grad = g0 };
     int status = (gdft_job_run(&dj, GDFT_FORCE, &scf_st, &r0) != 0 || r0.scf_unconv) ? -1 : 0;

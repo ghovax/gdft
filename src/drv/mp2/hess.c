@@ -1,6 +1,7 @@
 #include "priv.h"
 
 static const int64_t _MP2_3C_TILE_BYTES = (int64_t)64 << 20;
+static const size_t _MP2_3C_CACHE_MAX_BYTES = (size_t)256 << 20;
 static const int64_t _MP2_COORD_BLK = 3;
 #ifdef _OPENMP
 #include <omp.h>
@@ -1981,7 +1982,8 @@ static int mp2_hess_exp_3c_pass(mp2_exp_st *ep) {
         const double tol3c = w->schwarz ? (ctx->job->dfit_tol > 0.0 ? ctx->job->dfit_tol : 1e-11) : 0.0;
         const double *qaux_keep = keep + (int64_t)m->nbas * m->nbas;
         ft_save = NULL;
-        if (!status)
+        if (!status && naux > 0 && nn > 0
+            && (size_t)naux <= _MP2_3C_CACHE_MAX_BYTES / (3u * (size_t)nn * sizeof(double)))
             ft_save = gdft_big_alloc((size_t)(3 * naux * nn) * sizeof(double));
         double *baux_xo_parts[2] = { NULL, NULL }, *baux_xv_parts[2] = { NULL, NULL };
         double *baux_co[2] = { NULL, NULL }, *baux_cv[2] = { NULL, NULL };
@@ -2966,6 +2968,7 @@ static int mp2_hess_resp_pdm_stream(mp2_resp_st *rs) {
                     GDFT_SPAN_ARG(sp_sb, "bov_mo", sb_t2 - sb_t1);
                     GDFT_SPAN_ARG(sp_sb, "pdm_d", sb_t3 - sb_t2);
                 }
+                (void)sb_t0; (void)sb_t1; (void)sb_t2; (void)sb_t3;
                 gdft_trc_flush();
             }
         }
@@ -3397,6 +3400,7 @@ static int mp2_hess_resp_zvec(mp2_resp_st *rs) {
         GDFT_SPAN_ARG(sp_hr, "t_pdm", hr_t2 - rs->hr_t1);
         GDFT_SPAN_ARG(sp_hr, "t_zvec", hr_t3 - hr_t2);
     }
+    (void)hr_t2; (void)hr_t3;
 
     return status;
 }
@@ -4004,8 +4008,9 @@ static int mp2_hess_grad_unrel(const mp2_hess_ctx *ctx, double wt, double *grad)
             ci->opt_iperi3c(&opt, (int *)m->atm, m->natm, d->bas, d->nsh, d->env);
             const int64_t w3 = gdft_query_work(ci->iperi3c, 3, (int *)m->atm, m->natm, d->bas, d->nsh, d->env);
             const int64_t w2 = gdft_query_work(ci->iperi2c, 2, (int *)m->atm, m->natm, d->bas, d->nsh, d->env);
+            const double tol3c = ctx->job->dfit_tol > 0.0 ? ctx->job->dfit_tol : 1e-11;
             gdft_3c_grad(ci->iperi3c, (int64_t)opt, w3, d->offs, ao_sh, aux_sh, wts, coeff_zero, ctx->p_tot_sum, n,
-                schw, 1e-11, orb, aux, (int *)m->atm, m->natm, d->bas, d->nsh, d->env, nthreads);
+                schw, tol3c, orb, aux, (int *)m->atm, m->natm, d->bas, d->nsh, d->env, nthreads);
             ci->opt_del(&opt);
             gdft_int_mat(ci->iperi2c, 0, w2, deriv, d->offs, aux_sh, aux_sh, 0, 3, naux, naux, (int *)m->atm, m->natm,
                 d->bas, d->nsh, d->env, nthreads);

@@ -14,6 +14,8 @@
 enum { _FIELD_FD_NAXIS = 3 };
 static const double _FIELD_FD_STEP = 1e-4; /* default field step in a.u., Gaussian Step N=1 */
 static const double _FIELD_FD_MIN = 1e-8; /* field floor: dipole differences below this are SCF noise */
+static const double _FIELD_FD_DEF_SCF_ERR = 1e-6;
+static const double _FIELD_FD_MIN_SCF_ERR = 1e-10;
 
 static double field_step(const gdft_job *job, double field) {
     if (field > 0.0)
@@ -48,8 +50,12 @@ static int field_dipole(const gdft_job *job, gdft_scf_state *scf_st, int axis, d
     dj.ck_path = NULL;
     dj.on_scf = NULL;
     dj.on_td = NULL;
-    if (dj.scf_err <= 0.0 || dj.scf_err > 1e-6)
-        dj.scf_err = 1e-6; /* finite differences need a tight SCF noise floor */
+    if (dj.scf_err <= 0.0) {
+        const double fd_tol = fabs(f) * fabs(f);
+        dj.scf_err = fd_tol < _FIELD_FD_DEF_SCF_ERR
+            ? (fd_tol > _FIELD_FD_MIN_SCF_ERR ? fd_tol : _FIELD_FD_MIN_SCF_ERR)
+            : _FIELD_FD_DEF_SCF_ERR;
+    }
     const int cap = 64 * natm + 16;
     const gdft_mark mk = gdft_arena_mark();
     gdft_prop prop = { 0 };

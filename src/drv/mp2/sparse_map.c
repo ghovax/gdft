@@ -64,6 +64,12 @@ static int64_t smap_bsearch(const int64_t *arr, int64_t n, int64_t key) {
     return -1;
 }
 
+static const double _SMAP_DEF_TOL = 1.0e-10;
+
+static inline double smap_tol(const gdft_job *job) {
+    return (job && job->dfit_tol > 0.0) ? job->dfit_tol : _SMAP_DEF_TOL;
+}
+
 static inline const gdft_dfit *smap_dfit(const gdft_wfn *w) {
     return (w && w->df_ri.offs && w->df_ri.naux > 0) ? &w->df_ri : &w->df;
 }
@@ -365,7 +371,7 @@ static int smap_build_lmo_domains(gdft_smap *sm, const gdft_job *job, const gdft
                 sn2 += lv * lv;
             }
             const double wn = sqrt(sn2);
-            if (lm > 1.0e-10) {
+            if (lm > smap_tol(job)) {
                 if (smap_grow_i64(&lmo_sh_idx, &cap_lmo, pl + 1)) {
                     free(lmo_sh_idx);
                     return -1;
@@ -476,7 +482,7 @@ static int smap_build_lmo_domains(gdft_smap *sm, const gdft_job *job, const gdft
 }
 
 static int smap_build_schwarz_csr(const gdft_wfn *w, const gdft_mol *m, const smap_cells *cells,
-    int64_t nbas, int64_t **sp_off_out, int64_t **sp_idx_out) {
+    int64_t nbas, double schwarz_tol, int64_t **sp_off_out, int64_t **sp_idx_out) {
     /* Build sparse AO-shell Schwarz neighbor CSR via unbounded spatial hash */
     const int64_t bmask = cells->nbuck - 1;
     int64_t *sp_off = gdft_take_zeros((size_t)(nbas + 1) * sizeof(int64_t));
@@ -500,7 +506,7 @@ static int smap_build_schwarz_csr(const gdft_wfn *w, const gdft_mol *m, const sm
                         for (int64_t s2 = cells->head[h]; s2 >= 0; s2 = cells->next[s2]) {
                             if (cells->cx[s2] != jx || cells->cy[s2] != jy || cells->cz[s2] != jz)
                                 continue;
-                            if (w->schwarz[s1 * nbas + s2] >= 1.0e-10)
+                            if (w->schwarz[s1 * nbas + s2] >= schwarz_tol)
                                 cnt++;
                         }
                     }
@@ -532,7 +538,7 @@ static int smap_build_schwarz_csr(const gdft_wfn *w, const gdft_mol *m, const sm
                         for (int64_t s2 = cells->head[h]; s2 >= 0; s2 = cells->next[s2]) {
                             if (cells->cx[s2] != jx || cells->cy[s2] != jy || cells->cz[s2] != jz)
                                 continue;
-                            if (w->schwarz[s1 * nbas + s2] >= 1.0e-10)
+                            if (w->schwarz[s1 * nbas + s2] >= schwarz_tol)
                                 sp_idx[pos++] = s2;
                         }
                     }
@@ -872,7 +878,7 @@ int gdft_smap_init(gdft_smap *sm, const gdft_wfn *w, const gdft_job *job, const 
     }
 
     int64_t *sp_off = NULL, *sp_idx = NULL;
-    if (smap_build_schwarz_csr(w, m, &cells, nbas, &sp_off, &sp_idx) != 0) {
+    if (smap_build_schwarz_csr(w, m, &cells, nbas, smap_tol(job), &sp_off, &sp_idx) != 0) {
         free(lmo_sh_idx);
         gdft_arena_free(mark);
         gdft_smap_free(sm, job);
@@ -1021,7 +1027,7 @@ static void smap_eval_aux_lmo_row(const gdft_smap *sm, const gdft_wfn *w, const 
         const int64_t o1 = m->ao_offs[s1], d1 = m->ao_offs[s1 + 1] - o1;
         for (int64_t ib = 0; ib < n_ao_ij; ib++) {
             const int64_t s2 = ao_ij[ib];
-            if (w->schwarz && w->schwarz[s1 * sm->nbas + s2] < 1.0e-10)
+            if (w->schwarz && w->schwarz[s1 * sm->nbas + s2] < smap_tol(job))
                 continue;
             const int64_t d2 = ao_loc_off[ib + 1] - ao_loc_off[ib];
             int shs[3] = { (int)s1, (int)s2, (int)sp };

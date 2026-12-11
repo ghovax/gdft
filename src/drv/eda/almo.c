@@ -789,7 +789,8 @@ static int almo_run_miscf(const almo_ctx *ctx, const almo_frag_map *fm, const gd
             eoff += nx * nx;
         }
 
-        if (use_coarse && it > 0 && (gmax < 1e-3 || it >= 6)) {
+        const double coarse_tol = tol * 1e3 > 1e-3 ? tol * 1e3 : 1e-3;
+        if (use_coarse && it > 0 && gmax < coarse_tol) {
             use_coarse = 0;
             diis_cnt = 0;
             diis_pos = 0;
@@ -1363,8 +1364,8 @@ int gdft_almo_run(const gdft_job *job, int nfrag, const int *frag_id, const int 
     memcpy(D_guess, D_frz, (size_t)nn * sizeof(double));
     gdft_scf_state scf_st = { .mode = GDFT_SCF_INIT_DENSITY, .dm = D_guess, .size = nn };
     gdft_job fjob = sjob;
-    if (fjob.scf_err > 1e-10)
-        fjob.scf_err = 1e-10;
+    if (fjob.scf_err <= 0.0)
+        fjob.scf_err = cfg.scf_tol;
     double mark_t = now_sec();
     status = gdft_scf_run(&w_full, &fjob, &m, is_dft ? &grid : NULL, &scf_st, 0, &full_res, &mark_t);
     if (status != 0 || full_res.scf_unconv) {
