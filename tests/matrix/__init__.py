@@ -234,7 +234,7 @@ def build_matrix(
     *,
     order: str = "row",
     exclude: Sequence[str] = (),
-    custom_pairs: Sequence[str] = (),
+    explicit_pairs: Sequence[str] = (),
 ) -> list[MatrixCell]:
     """Construct the ordered list of MatrixCell items from molecules x calcs."""
     mols = list(MOLECULES if molecules is None else molecules)
@@ -242,16 +242,18 @@ def build_matrix(
     mol_idx = {m.name: i for i, m in enumerate(mols)}
     calc_idx = {c.name: j for j, c in enumerate(cls)}
 
-    if order == "custom":
-        if not custom_pairs:
+    if order == "explicit":
+        if not explicit_pairs:
             raise ValueError(
-                "order='custom' requires non-empty custom_pairs ('mol:calc')"
+                "order='explicit' requires non-empty explicit_pairs ('mol:calc')"
             )
         cells: list[MatrixCell] = []
         seen: set[str] = set()
-        for pair in custom_pairs:
+        for pair in explicit_pairs:
             if ":" not in pair:
-                raise ValueError(f"Invalid custom pair {pair!r} (expected 'mol:calc')")
+                raise ValueError(
+                    f"Invalid explicit pair {pair!r} (expected 'mol:calc')"
+                )
             mname, cname = pair.split(":", 1)
             m = get_molecule(mname, mols)
             c = get_calc(cname, cls)
@@ -291,7 +293,7 @@ def build_matrix(
         )
     else:
         raise ValueError(
-            f"Unsupported matrix order {order!r} (expected row|col|complexity|custom)"
+            f"Unsupported matrix order {order!r} (expected row|col|complexity|explicit)"
         )
     return cells
 

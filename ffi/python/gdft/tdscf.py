@@ -1084,17 +1084,15 @@ class VibronicConfig:
     """Configuration for time-dependent Franck-Condon / Herzberg-Teller vibronic spectra (``gdft_vibronic_cfg``)."""
 
     nmodes: int = 0
-    n_grid: int = 1024
-    use_ht: bool = False
-    is_emission: bool = False
+    spec_type: int = 0
+    n_fft: int = 4096
     nthreads: int = 0
+    use_ht: bool = False
     temp_k: float = 300.0
     e_00: float = 0.0
-    gamma_lor: float = 0.001
+    gamma_hwhm: float = 2e-4
     sigma_gauss: float = 0.0
-    w_min: float = -0.05
-    w_max: float = 0.15
-    dt_corr: float = 0.0
+    dt: float = 0.0
     K_shift: np.ndarray | None = None
 
     def to_c(
@@ -1111,17 +1109,15 @@ class VibronicConfig:
         keep: list[np.ndarray] = []
         c = ffi.gdft_vibronic_cfg()
         c.nmodes = int(self.nmodes)
-        c.n_grid = int(self.n_grid)
-        c.use_ht = int(bool(self.use_ht))
-        c.is_emission = int(bool(self.is_emission))
+        c.spec_type = int(self.spec_type)
+        c.n_fft = int(self.n_fft)
         c.nthreads = int(self.nthreads)
+        c.use_ht = int(bool(self.use_ht))
         c.temp_k = float(self.temp_k)
         c.e_00 = float(self.e_00)
-        c.gamma_lor = float(self.gamma_lor)
+        c.gamma_hwhm = float(self.gamma_hwhm)
         c.sigma_gauss = float(self.sigma_gauss)
-        c.w_min = float(self.w_min)
-        c.w_max = float(self.w_max)
-        c.dt_corr = float(self.dt_corr)
+        c.dt = float(self.dt)
         for name, val in (
             ("w_init", w_init),
             ("w_final", w_final),

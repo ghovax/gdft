@@ -51,7 +51,7 @@ def test_registry_valid() -> None:
 def test_auto_propagate() -> None:
     extra_mol = MoleculeSpec(name="li_h", atoms="Li 0 0 0\nH 0 0 1.6", tier="tiny")
     extra_calc = CalcSpec(
-        name="custom_mock", category="mock", fn=lambda m, s: {"energy_ha": -1.0}
+        name="mock_fn", category="mock", fn=lambda m, s: {"energy_ha": -1.0}
     )
 
     mols = [*MOLECULES, extra_mol]
@@ -60,9 +60,9 @@ def test_auto_propagate() -> None:
 
     li_h_calcs = {c.calc.name for c in cells if c.mol.name == "li_h"}
     assert "sp_pbe" in li_h_calcs
-    assert "custom_mock" in li_h_calcs
+    assert "mock_fn" in li_h_calcs
 
-    mock_mols = {c.mol.name for c in cells if c.calc.name == "custom_mock"}
+    mock_mols = {c.mol.name for c in cells if c.calc.name == "mock_fn"}
     assert mock_mols == {m.name for m in mols}
 
 
@@ -97,10 +97,10 @@ def test_matrix_order_filter() -> None:
     )
     assert [c.mol.name for c in comp_cells[:2]] == ["h2", "h2"]
 
-    custom_cells = build_matrix(
-        mols, calcs, order="custom", custom_pairs=["c6h6:sp_pbe", "h2:sp_hf"]
+    explicit_cells = build_matrix(
+        mols, calcs, order="explicit", explicit_pairs=["c6h6:sp_pbe", "h2:sp_hf"]
     )
-    assert [(c.mol.name, c.calc.name) for c in custom_cells] == [
+    assert [(c.mol.name, c.calc.name) for c in explicit_cells] == [
         ("c6h6", "sp_pbe"),
         ("h2", "sp_hf"),
     ]

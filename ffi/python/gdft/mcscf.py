@@ -126,6 +126,9 @@ class CASSCF:
             max_cycle_macro=self.max_cycle_macro,
             conv_tol=self.conv_tol,
             fcisolver=self.fcisolver,
+            eps1=self.eps1,
+            eps2=self.eps2,
+            max_sweeps=self.max_sweeps,
         )
         return clone.state_average_(weights=weights, wfnsym=wfnsym)
 
