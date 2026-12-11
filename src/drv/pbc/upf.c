@@ -356,36 +356,55 @@ static int upf_parse_paw_xml(const char *buf, const char *end, gdft_upf_t *out) 
         if (nread <= 0) return -1;
     }
 
-    char state_ids[32][32];
-    int state_l[32];
     int nstates = 0;
     const char *vs_s = NULL, *vs_e = NULL;
     if (upf_find_tag(buf, end, "valence_states", NULL, NULL, &vs_s, &vs_e, NULL)) {
         const char *p = vs_s;
-        while (p < vs_e && nstates < 32) {
+        while (p < vs_e) {
             const char *sas = NULL, *sae = NULL, *after = NULL;
             if (!upf_find_tag(p, vs_e, "state", &sas, &sae, NULL, NULL, &after)) break;
-            if (upf_parse_attr(sas, sae, "id", state_ids[nstates], sizeof(state_ids[0]))) {
-                state_l[nstates] = upf_parse_attr(sas, sae, "l", val, sizeof(val)) ? atoi(val) : 0;
-                if (state_l[nstates] > out->l_max) out->l_max = state_l[nstates];
-                nstates++;
-            }
+            if (upf_parse_attr(sas, sae, "id", val, sizeof(val))) nstates++;
             p = after;
         }
     }
 
     if (nstates > 0) {
+        char (*state_ids)[32] = calloc((size_t)nstates, sizeof(*state_ids));
+        int *state_l = calloc((size_t)nstates, sizeof(int));
+        if (!state_ids || !state_l) {
+            free(state_ids);
+            free(state_l);
+            return -1;
+        }
+        int si = 0;
+        const char *p = vs_s;
+        while (p < vs_e && si < nstates) {
+            const char *sas = NULL, *sae = NULL, *after = NULL;
+            if (!upf_find_tag(p, vs_e, "state", &sas, &sae, NULL, NULL, &after)) break;
+            if (upf_parse_attr(sas, sae, "id", state_ids[si], sizeof(state_ids[0]))) {
+                state_l[si] = upf_parse_attr(sas, sae, "l", val, sizeof(val)) ? atoi(val) : 0;
+                if (state_l[si] > out->l_max) out->l_max = state_l[si];
+                si++;
+            }
+            p = after;
+        }
+        nstates = si;
+
         out->nproj = nstates;
         out->proj_l = calloc((size_t)nstates, sizeof(int));
         out->proj_rcut_idx = calloc((size_t)nstates, sizeof(int));
         out->beta = calloc((size_t)nstates * (size_t)out->nmesh, sizeof(double));
         out->dij = calloc((size_t)nstates * (size_t)nstates, sizeof(double));
-        if (!out->proj_l || !out->proj_rcut_idx || !out->beta || !out->dij) return -1;
+        if (!out->proj_l || !out->proj_rcut_idx || !out->beta || !out->dij) {
+            free(state_ids);
+            free(state_l);
+            return -1;
+        }
         for (int i = 0; i < nstates; i++) {
             out->proj_l[i] = state_l[i];
             out->proj_rcut_idx[i] = out->nmesh;
         }
-        const char *p = buf;
+        p = buf;
         while (p < end) {
             const char *pas = NULL, *pae = NULL, *pbs = NULL, *pbe = NULL, *after = NULL;
             if (!upf_find_tag(p, end, "projector_function", &pas, &pae, &pbs, &pbe, &after)) break;
@@ -406,6 +425,8 @@ static int upf_parse_paw_xml(const char *buf, const char *end, gdft_upf_t *out) 
             }
             p = after;
         }
+        free(state_ids);
+        free(state_l);
         if (upf_find_tag(buf, end, "kinetic_energy_differences", NULL, NULL, &bs, &be, NULL)) {
             const int nd = upf_parse_floats(bs, be, out->dij, nstates * nstates);
             if (nd != nstates * nstates) return -1;

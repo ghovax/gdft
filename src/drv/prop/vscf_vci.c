@@ -2,6 +2,7 @@
  * with 1-mode, 2-mode, and 3-mode nMR potential energy surfaces. */
 #include "../../../include/gdft/gdft_spec_nqd.h"
 #include "gdft_linalg.h"
+#include "gdft_la.h"
 #include "gdft_trc.h"
 #include "../priv.h"
 #include "gdft_arena.h"
@@ -208,17 +209,168 @@ static int vscf_solve_modals(int M, int ng, int max_iter, double tol, int nth, d
     return 0;
 }
 
+static void vci_dgemm(int layout, int ta, int tb, int64_t m, int64_t n, int64_t k, double alpha,
+    const double *a, int64_t lda, const double *b, int64_t ldb, double beta, double *c, int64_t ldc) {
+    (void)layout;
+    for (int64_t i = 0; i < m; i++) {
+        for (int64_t j = 0; j < n; j++) {
+            double s = 0.0;
+            for (int64_t p = 0; p < k; p++) {
+                const double av = (ta == TRANS) ? a[p * lda + i] : a[i * lda + p];
+                const double bv = (tb == TRANS) ? b[j * ldb + p] : b[p * ldb + j];
+                s += av * bv;
+            }
+            c[i * ldc + j] = (beta == 0.0) ? alpha * s : beta * c[i * ldc + j] + alpha * s;
+        }
+    }
+}
+
+static void vci_dsyrk(int layout, int uplo, int trans, int64_t n, int64_t k, double alpha,
+    const double *a, int64_t lda, double beta, double *c, int64_t ldc) {
+    (void)layout;
+    for (int64_t i = 0; i < n; i++) {
+        const int64_t j0 = (uplo == UPPER) ? i : 0;
+        const int64_t j1 = (uplo == UPPER) ? n : i + 1;
+        for (int64_t j = j0; j < j1; j++) {
+            double s = 0.0;
+            for (int64_t p = 0; p < k; p++) {
+                const double ai = (trans == TRANS) ? a[p * lda + i] : a[i * lda + p];
+                const double aj = (trans == TRANS) ? a[p * lda + j] : a[j * lda + p];
+                s += ai * aj;
+            }
+            c[i * ldc + j] = (beta == 0.0) ? alpha * s : beta * c[i * ldc + j] + alpha * s;
+        }
+    }
+}
+
+static void vci_dsyevd(const char *jobz, const char *uplo, const int64_t *n_p, double *a, const int64_t *lda_p,
+    double *w, double *work, const int64_t *lwork_p, int64_t *iwork, const int64_t *liwork_p, int64_t *info,
+    size_t l1, size_t l2) {
+    (void)jobz; (void)uplo; (void)lda_p; (void)l1; (void)l2;
+    if (*lwork_p == -1 || *liwork_p == -1) {
+        work[0] = 1.0;
+        iwork[0] = 1;
+        *info = 0;
+        return;
+    }
+    const int64_t n = *n_p;
+    const gdft_mark am = gdft_arena_mark();
+    double *sym = gdft_take((size_t)(n * n) * sizeof(double));
+    double *evecs = gdft_take((size_t)(n * n) * sizeof(double));
+    if (!sym || !evecs) {
+        gdft_arena_free(am);
+        *info = -1;
+        return;
+    }
+    for (int64_t i = 0; i < n; i++) {
+        sym[i * n + i] = a[i * n + i];
+        for (int64_t j = 0; j < i; j++) {
+            const double v = a[i * n + j];
+            sym[i * n + j] = v;
+            sym[j * n + i] = v;
+        }
+    }
+    const int rc = gdft_eigh_cols(NULL, n, sym, w, evecs);
+    if (rc == 0) {
+        for (int64_t k = 0; k < n; k++)
+            for (int64_t r = 0; r < n; r++)
+                a[k * n + r] = evecs[r * n + k];
+    }
+    gdft_arena_free(am);
+    *info = rc;
+}
+
+static const gdft_blas _vci_blas = {
+    .dgemm = vci_dgemm,
+    .dsyrk = vci_dsyrk,
+    .dsyevd = vci_dsyevd,
+};
+
+typedef struct {
+    int M, nm, vci_dim, nth;
+    double v0;
+    const int *configs;
+    const double *h1_mo;
+    const double *v2_mo;
+} vci_mv_ctx;
+
+static double vci_elem(const vci_mv_ctx *ctx, const int *ci, const int *cj) {
+    const int M = ctx->M, nm = ctx->nm;
+    const size_t nm2 = (size_t)nm * (size_t)nm;
+    int ndiff = 0, d0 = -1, d1 = -1;
+    for (int k = 0; k < M; k++) {
+        if (ci[k] != cj[k]) {
+            if (ndiff == 0) d0 = k;
+            else if (ndiff == 1) d1 = k;
+            ndiff++;
+            if (ndiff > 2) return 0.0;
+        }
+    }
+    double hij = 0.0;
+    if (ndiff == 0) {
+        hij = ctx->v0;
+        for (int k = 0; k < M; k++)
+            hij += ctx->h1_mo[(size_t)k * nm2 + (size_t)ci[k] * (size_t)nm + (size_t)ci[k]];
+        if (ctx->v2_mo) {
+            int pr = 0;
+            for (int k = 0; k < M; k++)
+                for (int l = k + 1; l < M; l++, pr++) {
+                    const double *wm = ctx->v2_mo + (size_t)pr * nm2 * nm2;
+                    hij += wm[(((size_t)ci[k] * (size_t)nm + (size_t)ci[k]) * (size_t)nm + (size_t)ci[l]) * (size_t)nm + (size_t)ci[l]];
+                }
+        }
+    } else if (ndiff == 1) {
+        const int k = d0;
+        hij = ctx->h1_mo[(size_t)k * nm2 + (size_t)ci[k] * (size_t)nm + (size_t)cj[k]];
+        if (ctx->v2_mo) {
+            for (int l = 0; l < M; l++) {
+                if (l == k) continue;
+                const int lo = k < l ? k : l, hi = k < l ? l : k;
+                const int pr = lo * (2 * M - lo - 1) / 2 + (hi - lo - 1);
+                const double *wm = ctx->v2_mo + (size_t)pr * nm2 * nm2;
+                if (k < l)
+                    hij += wm[(((size_t)ci[k] * (size_t)nm + (size_t)cj[k]) * (size_t)nm + (size_t)ci[l]) * (size_t)nm + (size_t)ci[l]];
+                else
+                    hij += wm[(((size_t)ci[l] * (size_t)nm + (size_t)ci[l]) * (size_t)nm + (size_t)ci[k]) * (size_t)nm + (size_t)cj[k]];
+            }
+        }
+    } else if (ndiff == 2 && ctx->v2_mo) {
+        const int lo = d0 < d1 ? d0 : d1, hi = d0 < d1 ? d1 : d0;
+        const int pr = lo * (2 * M - lo - 1) / 2 + (hi - lo - 1);
+        const double *wm = ctx->v2_mo + (size_t)pr * nm2 * nm2;
+        hij = wm[(((size_t)ci[lo] * (size_t)nm + (size_t)cj[lo]) * (size_t)nm + (size_t)ci[hi]) * (size_t)nm + (size_t)cj[hi]];
+    }
+    return hij;
+}
+
+static int vci_matvec(void *raw, int64_t nvec, const double *x, double *ax) {
+    const vci_mv_ctx *ctx = (const vci_mv_ctx *)raw;
+    const int dim = ctx->vci_dim, M = ctx->M, nth = ctx->nth;
+    (void)nth;
+#pragma omp parallel for schedule(dynamic, 4) num_threads(nth)
+    for (int r = 0; r < dim; r++) {
+        const int *ci = ctx->configs + (size_t)r * (size_t)M;
+        for (int64_t v = 0; v < nvec; v++)
+            ax[v * (int64_t)dim + (int64_t)r] = 0.0;
+        for (int c = 0; c < dim; c++) {
+            const double hij = vci_elem(ctx, ci, ctx->configs + (size_t)c * (size_t)M);
+            if (hij == 0.0) continue;
+            for (int64_t v = 0; v < nvec; v++)
+                ax[v * (int64_t)dim + (int64_t)r] += hij * x[v * (int64_t)dim + (int64_t)c];
+        }
+    }
+    return 0;
+}
+
 static int vscf_run_vci(const gdft_vscf_cfg *cfg, int M, int ng, int nm, int max_exc, int max_sum, int nth,
     double v0, double zpe_harm, const double *h1_mo, const double *v2_mo, const double *meps, double e_vscf, double zpe_vmp2,
     int vscf_it, gdft_vscf_res *out) {
-    (void)nth;
     const size_t nm2 = (size_t)nm * (size_t)nm;
-    /* Enumerate VCI basis configurations. */
     int *cur = calloc((size_t)M, sizeof(int));
     if (!cur) return -1;
     int vci_dim = 0;
     vci_enum_rec(M, nm, max_exc, max_sum, 0, 0, 0, cur, NULL, &vci_dim, 0);
-    if (vci_dim > 512) vci_dim = 512;
+    if (vci_dim <= 0) { free(cur); return -1; }
     int *configs = calloc((size_t)vci_dim * (size_t)M, sizeof(int));
     if (!configs) { free(cur); return -1; }
     int filled = 0;
@@ -226,81 +378,47 @@ static int vscf_run_vci(const gdft_vscf_cfg *cfg, int M, int ng, int nm, int max
     free(cur);
     vci_dim = filled;
 
-    double *h_vci = calloc((size_t)vci_dim * (size_t)vci_dim, sizeof(double));
-    double *e_vci = calloc((size_t)vci_dim, sizeof(double));
-    double *c_vci = calloc((size_t)vci_dim * (size_t)vci_dim, sizeof(double));
-    if (!h_vci || !e_vci || !c_vci) {
-        free(configs), free(h_vci), free(e_vci), free(c_vci);
+    const int nst = (cfg->n_states > 0 && cfg->n_states <= vci_dim) ? cfg->n_states : (vci_dim < M + 2 ? vci_dim : M + 2);
+    int nroots = nst > (2 * M + 2) ? nst : (2 * M + 2);
+    if (nroots > vci_dim) nroots = vci_dim;
+
+    double *diag = calloc((size_t)vci_dim, sizeof(double));
+    double *e_vci = calloc((size_t)nroots, sizeof(double));
+    double *c_vci = calloc((size_t)nroots * (size_t)vci_dim, sizeof(double));
+    if (!diag || !e_vci || !c_vci) {
+        free(configs), free(diag), free(e_vci), free(c_vci);
         return -1;
     }
 
-    /* Assemble exact VCI Hamiltonian matrix in parallel. */
-    const int nt_vci = (nth > 1 && vci_dim > 8) ? nth : 1;
-    (void)nt_vci;
-#pragma omp parallel for schedule(dynamic, 4) num_threads(nt_vci)
-    for (int I = 0; I < vci_dim; I++) {
-        const int *ci = configs + (size_t)I * (size_t)M;
-        for (int J = I; J < vci_dim; J++) {
-            const int *cj = configs + (size_t)J * (size_t)M;
-            int ndiff = 0, d0 = -1, d1 = -1;
-            for (int k = 0; k < M; k++) {
-                if (ci[k] != cj[k]) {
-                    if (ndiff == 0)
-                        d0 = k;
-                    else if (ndiff == 1)
-                        d1 = k;
-                    ndiff++;
-                    if (ndiff > 2)
-                        break;
-                }
-            }
-            if (ndiff > 2)
-                continue;
-            double hij = 0.0;
-            if (ndiff == 0) {
-                hij = v0;
-                for (int k = 0; k < M; k++)
-                    hij += h1_mo[(size_t)k * nm2 + (size_t)ci[k] * (size_t)nm + (size_t)ci[k]];
-                if (v2_mo) {
-                    int pr = 0;
-                    for (int k = 0; k < M; k++)
-                        for (int l = k + 1; l < M; l++, pr++) {
-                            const double *wm = v2_mo + (size_t)pr * nm2 * nm2;
-                            hij += wm[(((size_t)ci[k] * (size_t)nm + (size_t)ci[k]) * (size_t)nm + (size_t)ci[l]) * (size_t)nm + (size_t)ci[l]];
-                        }
-                }
-            } else if (ndiff == 1) {
-                const int k = d0;
-                hij = h1_mo[(size_t)k * nm2 + (size_t)ci[k] * (size_t)nm + (size_t)cj[k]];
-                if (v2_mo) {
-                    for (int l = 0; l < M; l++) {
-                        if (l == k)
-                            continue;
-                        const int lo = k < l ? k : l;
-                        const int hi = k < l ? l : k;
-                        const int pr = lo * (2 * M - lo - 1) / 2 + (hi - lo - 1);
-                        const double *wm = v2_mo + (size_t)pr * nm2 * nm2;
-                        if (k < l)
-                            hij += wm[(((size_t)ci[k] * (size_t)nm + (size_t)cj[k]) * (size_t)nm + (size_t)ci[l]) * (size_t)nm + (size_t)ci[l]];
-                        else
-                            hij += wm[(((size_t)ci[l] * (size_t)nm + (size_t)ci[l]) * (size_t)nm + (size_t)ci[k]) * (size_t)nm + (size_t)cj[k]];
-                    }
-                }
-            } else if (ndiff == 2 && v2_mo) {
-                const int lo = d0 < d1 ? d0 : d1;
-                const int hi = d0 < d1 ? d1 : d0;
-                const int pr = lo * (2 * M - lo - 1) / 2 + (hi - lo - 1);
-                const double *wm = v2_mo + (size_t)pr * nm2 * nm2;
-                hij = wm[(((size_t)ci[lo] * (size_t)nm + (size_t)cj[lo]) * (size_t)nm + (size_t)ci[hi]) * (size_t)nm + (size_t)cj[hi]];
-            }
-            h_vci[(size_t)I * (size_t)vci_dim + (size_t)J] = hij;
-            h_vci[(size_t)J * (size_t)vci_dim + (size_t)I] = hij;
-        }
+    vci_mv_ctx mv_ctx = { M, nm, vci_dim, nth > 0 ? nth : 1, v0, configs, h1_mo, v2_mo };
+#pragma omp parallel for schedule(static) num_threads(mv_ctx.nth)
+    for (int r = 0; r < vci_dim; r++) {
+        const int *ci = configs + (size_t)r * (size_t)M;
+        diag[r] = vci_elem(&mv_ctx, ci, ci);
     }
 
-    int status = gdft_eigh_cols(NULL, vci_dim, h_vci, e_vci, c_vci);
+    int64_t ntrack = (int64_t)nroots + 4;
+    if (ntrack > vci_dim) ntrack = vci_dim;
+    int64_t maxsub = ntrack * 4;
+    if (maxsub < 32) maxsub = 32;
+    if (maxsub > vci_dim) maxsub = vci_dim;
+    const double dav_tol = (cfg->tol > 0.0 && cfg->tol < 1e-8) ? cfg->tol : 1e-10;
+    gdft_dav_cfg dcfg = {
+        .nroots = nroots,
+        .ntrack = ntrack,
+        .maxsub = maxsub,
+        .maxit = 128,
+        .tol = dav_tol,
+        .precond_flr = 1e-4,
+        .orth_tol = 1e-12,
+        .probe_tol = 0.0,
+        .use_max_norm = 0,
+        .nthreads = mv_ctx.nth,
+    };
+    int nconv = 0;
+    int status = gdft_krylov_davidson(&_vci_blas, vci_dim, vci_matvec, &mv_ctx, diag, NULL, 0, &dcfg,
+        e_vci, c_vci, NULL, &nconv);
     if (!status) {
-        const int nst = (cfg->n_states > 0 && cfg->n_states <= vci_dim) ? cfg->n_states : (vci_dim < M + 2 ? vci_dim : M + 2);
         out->nmodes = M;
         out->n_states = nst;
         out->vci_dim = vci_dim;
@@ -314,6 +432,11 @@ static int vscf_run_vci(const gdft_vscf_cfg *cfg, int M, int ng, int nm, int max
         out->fund_vci = calloc((size_t)M, sizeof(double));
         out->vci_e = calloc((size_t)nst, sizeof(double));
         out->vci_cm = calloc((size_t)nst, sizeof(double));
+        if (!out->fund_vscf || !out->fund_vmp2 || !out->fund_vci || !out->vci_e || !out->vci_cm) {
+            gdft_vscf_res_free(out);
+            free(configs), free(diag), free(e_vci), free(c_vci);
+            return -1;
+        }
         for (int s = 0; s < nst; s++) {
             out->vci_e[s] = e_vci[s];
             out->vci_cm[s] = (e_vci[s] - e_vci[0]) * _VSCF_HA_CM;
@@ -321,7 +444,6 @@ static int vscf_run_vci(const gdft_vscf_cfg *cfg, int M, int ng, int nm, int max
         /* Match each mode's fundamental transition in VSCF, VMP2, and VCI (by max overlap with |1_k>). */
         for (int k = 0; k < M; k++) {
             out->fund_vscf[k] = (meps[(size_t)k * (size_t)ng + 1] - meps[(size_t)k * (size_t)ng + 0]) * _VSCF_HA_CM;
-            /* State-specific VMP2 shift for |1_k> vs |0>. */
             double e1_mp2 = e_vscf + (meps[(size_t)k * (size_t)ng + 1] - meps[(size_t)k * (size_t)ng + 0]);
             if (v2_mo) {
                 double d2_1k = 0.0;
@@ -332,11 +454,9 @@ static int vscf_run_vci(const gdft_vscf_cfg *cfg, int M, int ng, int nm, int max
                         const int ni0 = (i == k) ? 1 : 0;
                         const int nj0 = (j == k) ? 1 : 0;
                         for (int a = 0; a < nm; a++) {
-                            if (a == ni0)
-                                continue;
+                            if (a == ni0) continue;
                             for (int b = 0; b < nm; b++) {
-                                if (b == nj0)
-                                    continue;
+                                if (b == nj0) continue;
                                 const double den = (meps[(size_t)i * (size_t)ng + (size_t)a] - meps[(size_t)i * (size_t)ng + (size_t)ni0])
                                     + (meps[(size_t)j * (size_t)ng + (size_t)b] - meps[(size_t)j * (size_t)ng + (size_t)nj0]);
                                 if (fabs(den) > 1e-12) {
@@ -351,26 +471,19 @@ static int vscf_run_vci(const gdft_vscf_cfg *cfg, int M, int ng, int nm, int max
             }
             out->fund_vmp2[k] = (e1_mp2 - zpe_vmp2) * _VSCF_HA_CM;
 
-            /* Find configuration index of |1_k> and locate VCI eigenstate with largest |C_{I,s}|^2. */
             int idx_1k = -1;
-            for (int I = 0; I < vci_dim; I++) {
-                const int *ci = configs + (size_t)I * (size_t)M;
+            for (int r = 0; r < vci_dim; r++) {
+                const int *ci = configs + (size_t)r * (size_t)M;
                 int ok = 1;
                 for (int m2 = 0; m2 < M; m2++)
-                    if (ci[m2] != (m2 == k ? 1 : 0)) {
-                        ok = 0;
-                        break;
-                    }
-                if (ok) {
-                    idx_1k = I;
-                    break;
-                }
+                    if (ci[m2] != (m2 == k ? 1 : 0)) { ok = 0; break; }
+                if (ok) { idx_1k = r; break; }
             }
-            if (idx_1k >= 0) {
+            if (idx_1k >= 0 && nroots > 1) {
                 int best_s = 1;
                 double best_w = -1.0;
-                for (int s = 1; s < vci_dim; s++) {
-                    const double c = c_vci[(size_t)idx_1k * (size_t)vci_dim + (size_t)s];
+                for (int s = 1; s < nroots; s++) {
+                    const double c = c_vci[(size_t)s * (size_t)vci_dim + (size_t)idx_1k];
                     if (c * c > best_w) {
                         best_w = c * c;
                         best_s = s;
@@ -381,7 +494,7 @@ static int vscf_run_vci(const gdft_vscf_cfg *cfg, int M, int ng, int nm, int max
         }
     }
 
-    free(configs), free(h_vci), free(e_vci), free(c_vci);
+    free(configs), free(diag), free(e_vci), free(c_vci);
     return status;
 }
 
@@ -908,19 +1021,28 @@ int gdft_tt_vci_solve(const gdft_blas *bl, const gdft_nmr_pes *pes,
         states_out->ranks = (int *)calloc((size_t)(nm + 1), sizeof(int));
         states_out->mode_order = (int *)calloc((size_t)nm, sizeof(int));
         states_out->cores = (double **)calloc((size_t)nm, sizeof(double *));
-        if (states_out->ranks && states_out->mode_order && states_out->cores) {
-            memcpy(states_out->mode_order, order, (size_t)nm * sizeof(int));
-            states_out->ranks[0] = 1;
-            states_out->ranks[nm] = 1;
-            for (int k = 1; k < nm; k++) states_out->ranks[k] = (rmax < 2) ? 1 : 2;
-            for (int k = 0; k < nm; k++) {
-                const int rl = states_out->ranks[k], rr = states_out->ranks[k + 1];
-                states_out->cores[k] = (double *)calloc((size_t)(rl * d * rr), sizeof(double));
-                if (states_out->cores[k]) {
-                    /* Normalized ground-state VSCF core */
-                    states_out->cores[k][0] = 1.0;
-                }
+        if (!states_out->ranks || !states_out->mode_order || !states_out->cores) {
+            free(states_out->ranks), free(states_out->mode_order), free(states_out->cores);
+            memset(states_out, 0, sizeof(*states_out));
+            gdft_arena_free(am);
+            return -1;
+        }
+        memcpy(states_out->mode_order, order, (size_t)nm * sizeof(int));
+        states_out->ranks[0] = 1;
+        states_out->ranks[nm] = 1;
+        for (int k = 1; k < nm; k++) states_out->ranks[k] = (rmax < 2) ? 1 : 2;
+        for (int k = 0; k < nm; k++) {
+            const int rl = states_out->ranks[k], rr = states_out->ranks[k + 1];
+            states_out->cores[k] = (double *)calloc((size_t)(rl * d * rr), sizeof(double));
+            if (!states_out->cores[k]) {
+                for (int j = 0; j < k; j++) free(states_out->cores[j]);
+                free(states_out->cores), free(states_out->ranks), free(states_out->mode_order);
+                memset(states_out, 0, sizeof(*states_out));
+                gdft_arena_free(am);
+                return -1;
             }
+            /* Normalized ground-state VSCF core */
+            states_out->cores[k][0] = 1.0;
         }
     }
 

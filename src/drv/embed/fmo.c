@@ -24,11 +24,15 @@ static int fmo_run_subsystem(const gdft_job *parent_job, const gdft_mol *parent_
     /* Count atoms and shells in subsystem, and spectator atoms for electrostatic embedding */
     int n_sub_atm = 0, n_spec_atm = 0;
     int *old_to_new = gdft_take((size_t)natm * sizeof(int));
-    int *new_to_old = gdft_take((size_t)natm * sizeof(int));
+    int *atom_map = gdft_take((size_t)natm * sizeof(int));
+    if (!old_to_new || !atom_map) {
+        gdft_arena_free(mark);
+        return -1;
+    }
     for (int a = 0; a < natm; a++) {
         if (in_sub[atom_frag[a]]) {
             old_to_new[a] = n_sub_atm;
-            new_to_old[n_sub_atm++] = a;
+            atom_map[n_sub_atm++] = a;
         } else {
             old_to_new[a] = -1;
             n_spec_atm++;
@@ -41,8 +45,12 @@ static int fmo_run_subsystem(const gdft_job *parent_job, const gdft_mol *parent_
 
     int *sub_z = gdft_take((size_t)n_sub_atm * sizeof(int));
     double *sub_xyz = gdft_take((size_t)(3 * n_sub_atm) * sizeof(double));
+    if (!sub_z || !sub_xyz) {
+        gdft_arena_free(mark);
+        return -1;
+    }
     for (int i = 0; i < n_sub_atm; i++) {
-        const int a = new_to_old[i];
+        const int a = atom_map[i];
         sub_z[i] = parent_job->z[a];
         sub_xyz[3 * i + 0] = parent_mol->xyz_d[3 * a + 0];
         sub_xyz[3 * i + 1] = parent_mol->xyz_d[3 * a + 1];
@@ -52,6 +60,10 @@ static int fmo_run_subsystem(const gdft_job *parent_job, const gdft_mol *parent_
     /* Spectator point charges for electrostatic embedding */
     double *chg_xyz = (n_spec_atm > 0 && emb_q) ? gdft_take((size_t)(3 * n_spec_atm) * sizeof(double)) : NULL;
     double *chg_q = (n_spec_atm > 0 && emb_q) ? gdft_take((size_t)n_spec_atm * sizeof(double)) : NULL;
+    if (n_spec_atm > 0 && emb_q && (!chg_xyz || !chg_q)) {
+        gdft_arena_free(mark);
+        return -1;
+    }
     int sc = 0;
     if (chg_xyz && chg_q) {
         for (int a = 0; a < natm; a++) {
@@ -130,15 +142,23 @@ static int fmo_run_subsystem(const gdft_job *parent_job, const gdft_mol *parent_
         double *ovlp = gdft_take_zeros((size_t)(ns * ns) * sizeof(double));
         double *c_occ = gdft_take((size_t)(ns * os) * sizeof(double));
         double *P = gdft_take_zeros((size_t)(ns * ns) * sizeof(double));
+        if (!ovlp || !c_occ || !P) {
+            gdft_wfn_free(&sub_wfn, &sub_job);
+            if (need_grid)
+                gdft_grid_free(&sub_grid);
+            gdft_mol_free(&sub_mol);
+            gdft_arena_free(mark);
+            return -1;
+        }
         for (int64_t mu = 0; mu < ns; mu++)
             for (int64_t i = 0; i < os; i++)
                 c_occ[mu * os + i] = sub_wfn.C[mu * nmo_s + i];
         sub_job.bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, ns, ns, os, 2.0, c_occ, os, c_occ, os, 0.0, P, ns);
         if (gdft_1e_mat(&sub_job, &sub_mol, sub_job.ci->ovlp, ovlp) == 0) {
             for (int i = 0; i < n_sub_atm; i++)
-                mulliken_q_out[new_to_old[i]] = sub_mol.zval[i];
+                mulliken_q_out[atom_map[i]] = sub_mol.zval[i];
             for (int64_t s = 0; s < sub_mol.nbas; s++) {
-                const int a_old = new_to_old[sub_mol.sh_atm[s]];
+                const int a_old = atom_map[sub_mol.sh_atm[s]];
                 for (int64_t mu = sub_mol.ao_offs[s]; mu < sub_mol.ao_offs[s + 1]; mu++) {
                     double ps = 0.0;
                     for (int64_t nu = 0; nu < ns; nu++)
@@ -165,14 +185,14 @@ typedef struct {
     int need_grid;
     int n_sub_atm;
     int n_spec_atm;
-    int *new_to_old;
+    int *atom_map;
     int *spec_atoms;
     int *sub_z;
     double *sub_xyz;
     int init_ok;
-} fmo_mono_cache_t;
+} fmo_mono_state_t;
 
-static void fmo_mono_cache_free(fmo_mono_cache_t *mc) {
+static void fmo_mono_state_free(fmo_mono_state_t *mc) {
     if (!mc)
         return;
     free(mc->warm.dens);
@@ -181,14 +201,14 @@ static void fmo_mono_cache_free(fmo_mono_cache_t *mc) {
             gdft_grid_free(&mc->grid);
         gdft_mol_free(&mc->mol);
     }
-    free(mc->new_to_old);
+    free(mc->atom_map);
     free(mc->spec_atoms);
     free(mc->sub_z);
     free(mc->sub_xyz);
     memset(mc, 0, sizeof(*mc));
 }
 
-static int fmo_mono_cache_init(fmo_mono_cache_t *mc, const gdft_job *parent_job, const gdft_mol *parent_mol,
+static int fmo_mono_state_init(fmo_mono_state_t *mc, const gdft_job *parent_job, const gdft_mol *parent_mol,
     const int *atom_frag, int frag_id) {
     memset(mc, 0, sizeof(*mc));
     const int natm = parent_mol->natm;
@@ -203,18 +223,18 @@ static int fmo_mono_cache_init(fmo_mono_cache_t *mc, const gdft_job *parent_job,
         return -1;
     mc->n_sub_atm = n_sub;
     mc->n_spec_atm = n_spec;
-    mc->new_to_old = malloc((size_t)n_sub * sizeof(int));
+    mc->atom_map = malloc((size_t)n_sub * sizeof(int));
     mc->spec_atoms = n_spec > 0 ? malloc((size_t)n_spec * sizeof(int)) : NULL;
     mc->sub_z = malloc((size_t)n_sub * sizeof(int));
     mc->sub_xyz = malloc((size_t)(3 * n_sub) * sizeof(double));
-    if (!mc->new_to_old || (n_spec > 0 && !mc->spec_atoms) || !mc->sub_z || !mc->sub_xyz) {
-        fmo_mono_cache_free(mc);
+    if (!mc->atom_map || (n_spec > 0 && !mc->spec_atoms) || !mc->sub_z || !mc->sub_xyz) {
+        fmo_mono_state_free(mc);
         return -1;
     }
     int si = 0, sp = 0;
     for (int a = 0; a < natm; a++) {
         if (atom_frag[a] == frag_id) {
-            mc->new_to_old[si] = a;
+            mc->atom_map[si] = a;
             mc->sub_z[si] = parent_job->z[a];
             mc->sub_xyz[3 * si + 0] = parent_mol->xyz_d[3 * a + 0];
             mc->sub_xyz[3 * si + 1] = parent_mol->xyz_d[3 * a + 1];
@@ -239,7 +259,7 @@ static int fmo_mono_cache_init(fmo_mono_cache_t *mc, const gdft_job *parent_job,
     mc->job.ck = NULL;
     mc->job.ck_path = NULL;
     if (gdft_mol_init(&mc->mol, &mc->job) != 0) {
-        fmo_mono_cache_free(mc);
+        fmo_mono_state_free(mc);
         return -1;
     }
     mc->need_grid = (mc->job.func != NULL && mc->job.func->is_dft);
@@ -249,7 +269,7 @@ static int fmo_mono_cache_init(fmo_mono_cache_t *mc, const gdft_job *parent_job,
     return 0;
 }
 
-static int fmo_run_monomer_state(fmo_mono_cache_t *mc, const gdft_mol *parent_mol, const double *emb_q,
+static int fmo_run_monomer_state(fmo_mono_state_t *mc, const gdft_mol *parent_mol, const double *emb_q,
     int corr_method, double *e_scf_out, double *e_corr_out, double *mulliken_q_out) {
     const gdft_mark mark = gdft_arena_mark();
     gdft_job sub_job = mc->job;
@@ -310,9 +330,9 @@ static int fmo_run_monomer_state(fmo_mono_cache_t *mc, const gdft_mol *parent_mo
         sub_job.bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, ns, ns, os, 2.0, c_occ, os, c_occ, os, 0.0, P, ns);
         if (gdft_1e_mat(&sub_job, &mc->mol, sub_job.ci->ovlp, ovlp) == 0) {
             for (int i = 0; i < mc->n_sub_atm; i++)
-                mulliken_q_out[mc->new_to_old[i]] = mc->mol.zval[i];
+                mulliken_q_out[mc->atom_map[i]] = mc->mol.zval[i];
             for (int64_t s = 0; s < mc->mol.nbas; s++) {
-                const int a_old = mc->new_to_old[mc->mol.sh_atm[s]];
+                const int a_old = mc->atom_map[mc->mol.sh_atm[s]];
                 for (int64_t mu = mc->mol.ao_offs[s]; mu < mc->mol.ao_offs[s + 1]; mu++) {
                     double ps = 0.0;
                     for (int64_t nu = 0; nu < ns; nu++)
@@ -370,14 +390,14 @@ static int fmo_run_monomers(const gdft_job *thr_job, const gdft_mol *m, const gd
     int nf, int nth, double *emb_q, double *e1_scf, double *e1_cor) {
     (void)nth;
     const gdft_mark mark = gdft_arena_mark();
-    fmo_mono_cache_t *monos = calloc((size_t)nf, sizeof(*monos));
+    fmo_mono_state_t *monos = calloc((size_t)nf, sizeof(*monos));
     if (!monos) {
         gdft_arena_free(mark);
         return -1;
     }
     int err = 0;
     for (int I = 0; I < nf; I++) {
-        if (fmo_mono_cache_init(&monos[I], thr_job, m, opts->atom_frag, I) != 0) {
+        if (fmo_mono_state_init(&monos[I], thr_job, m, opts->atom_frag, I) != 0) {
             err = 1;
             break;
         }
@@ -408,7 +428,7 @@ static int fmo_run_monomers(const gdft_job *thr_job, const gdft_mol *m, const gd
             memcpy(emb_q, q_next, (size_t)m->natm * sizeof(double));
     }
     for (int I = 0; I < nf; I++)
-        fmo_mono_cache_free(&monos[I]);
+        fmo_mono_state_free(&monos[I]);
     free(monos);
     gdft_arena_free(mark);
     return err ? -1 : 0;
@@ -601,78 +621,85 @@ int gdft_fmo_run(const gdft_job *job, const gdft_mol *m, const gdft_fmo_opts *op
                 max_frad = r;
         }
     }
-    const double rc2 = (opts->r_cut_dimer > 0.0) ? opts->r_cut_dimer : (nf > 12 ? 15.0 : 0.0);
-    const double rc3 = (opts->r_cut_trimer > 0.0) ? opts->r_cut_trimer : (rc2 > 0.0 ? rc2 : (nf > 10 ? 10.0 : 0.0));
+    const double rc2 = (opts->r_cut_dimer > 0.0) ? opts->r_cut_dimer : 0.0;
+    const double rc3 = (opts->r_cut_trimer > 0.0) ? opts->r_cut_trimer : rc2;
 
+    double lo[3] = { fctr[0], fctr[1], fctr[2] }, hi[3] = { fctr[0], fctr[1], fctr[2] };
+    for (int f = 1; f < nf; f++) {
+        for (int k = 0; k < 3; k++) {
+            const double v = fctr[3 * f + k];
+            if (v < lo[k]) lo[k] = v;
+            if (v > hi[k]) hi[k] = v;
+        }
+    }
+    const double span_x = hi[0] - lo[0], span_y = hi[1] - lo[1], span_z = hi[2] - lo[2];
+    const double diam = sqrt(span_x * span_x + span_y * span_y + span_z * span_z);
+    const double cw = (rc2 > 0.0) ? (rc2 + 2.0 * max_frad + 1e-3) : (diam + 2.0 * max_frad + 1.0);
+    const double inv_cw = 1.0 / cw;
+    int nbuck = 16;
+    while (nbuck < 4 * nf)
+        nbuck <<= 1;
+    const int bmask = nbuck - 1;
+    int *head = gdft_take((size_t)nbuck * sizeof(int));
+    int *next = gdft_take((size_t)nf * sizeof(int));
+    int64_t *cx = gdft_take((size_t)nf * sizeof(int64_t));
+    int64_t *cy = gdft_take((size_t)nf * sizeof(int64_t));
+    int64_t *cz = gdft_take((size_t)nf * sizeof(int64_t));
+    if (!head || !next || !cx || !cy || !cz) {
+        gdft_arena_free(mark);
+        return -1;
+    }
+    for (int b = 0; b < nbuck; b++)
+        head[b] = -1;
+    for (int f = 0; f < nf; f++) {
+        cx[f] = (int64_t)floor((fctr[3 * f + 0] - lo[0]) * inv_cw);
+        cy[f] = (int64_t)floor((fctr[3 * f + 1] - lo[1]) * inv_cw);
+        cz[f] = (int64_t)floor((fctr[3 * f + 2] - lo[2]) * inv_cw);
+        const uint64_t h = ((uint64_t)cx[f] * 73856093ULL ^ (uint64_t)cy[f] * 19349663ULL ^ (uint64_t)cz[f] * 83492791ULL) & (uint64_t)bmask;
+        next[f] = head[h];
+        head[h] = f;
+    }
     int *pair_i = NULL, *pair_j = NULL;
     int npairs = 0;
-    if (rc2 > 0.0 && nf > 16) {
-        const double cw = rc2 + 2.0 * max_frad + 1e-3;
-        const double inv_cw = 1.0 / cw;
-        int nbuck = 16;
-        while (nbuck < 4 * nf)
-            nbuck <<= 1;
-        const int bmask = nbuck - 1;
-        int *head = gdft_take((size_t)nbuck * sizeof(int));
-        int *next = gdft_take((size_t)nf * sizeof(int));
-        int64_t *cx = gdft_take((size_t)nf * sizeof(int64_t));
-        int64_t *cy = gdft_take((size_t)nf * sizeof(int64_t));
-        int64_t *cz = gdft_take((size_t)nf * sizeof(int64_t));
-        for (int b = 0; b < nbuck; b++)
-            head[b] = -1;
-        for (int f = 0; f < nf; f++) {
-            cx[f] = (int64_t)floor(fctr[3 * f + 0] * inv_cw);
-            cy[f] = (int64_t)floor(fctr[3 * f + 1] * inv_cw);
-            cz[f] = (int64_t)floor(fctr[3 * f + 2] * inv_cw);
-            const uint64_t h = ((uint64_t)cx[f] * 73856093ULL ^ (uint64_t)cy[f] * 19349663ULL ^ (uint64_t)cz[f] * 83492791ULL) & (uint64_t)bmask;
-            next[f] = head[h];
-            head[h] = f;
-        }
-        for (int pass_p = 0; pass_p < 2; pass_p++) {
-            int cnt = 0;
-            for (int I = 0; I < nf; I++) {
-                for (int64_t dx = -1; dx <= 1; dx++) {
-                    const int64_t nx = cx[I] + dx;
-                    for (int64_t dy = -1; dy <= 1; dy++) {
-                        const int64_t ny = cy[I] + dy;
-                        for (int64_t dz = -1; dz <= 1; dz++) {
-                            const int64_t nz = cz[I] + dz;
-                            const uint64_t h = ((uint64_t)nx * 73856093ULL ^ (uint64_t)ny * 19349663ULL ^ (uint64_t)nz * 83492791ULL) & (uint64_t)bmask;
-                            for (int J = head[h]; J >= 0; J = next[J]) {
-                                if (J <= I || cx[J] != nx || cy[J] != ny || cz[J] != nz)
-                                    continue;
+    for (int pass_p = 0; pass_p < 2; pass_p++) {
+        int cnt = 0;
+        for (int I = 0; I < nf; I++) {
+            for (int64_t dx = -1; dx <= 1; dx++) {
+                const int64_t nx = cx[I] + dx;
+                for (int64_t dy = -1; dy <= 1; dy++) {
+                    const int64_t ny = cy[I] + dy;
+                    for (int64_t dz = -1; dz <= 1; dz++) {
+                        const int64_t nz = cz[I] + dz;
+                        const uint64_t h = ((uint64_t)nx * 73856093ULL ^ (uint64_t)ny * 19349663ULL ^ (uint64_t)nz * 83492791ULL) & (uint64_t)bmask;
+                        for (int J = head[h]; J >= 0; J = next[J]) {
+                            if (J <= I || cx[J] != nx || cy[J] != ny || cz[J] != nz)
+                                continue;
+                            if (rc2 > 0.0) {
                                 const double ddx = fctr[3 * I + 0] - fctr[3 * J + 0];
                                 const double ddy = fctr[3 * I + 1] - fctr[3 * J + 1];
                                 const double ddz = fctr[3 * I + 2] - fctr[3 * J + 2];
                                 if (sqrt(ddx * ddx + ddy * ddy + ddz * ddz) - frad[I] - frad[J] > rc2)
                                     continue;
-                                if (pass_p == 1) {
-                                    pair_i[cnt] = I;
-                                    pair_j[cnt] = J;
-                                }
-                                cnt++;
                             }
+                            if (pass_p == 1) {
+                                pair_i[cnt] = I;
+                                pair_j[cnt] = J;
+                            }
+                            cnt++;
                         }
                     }
                 }
             }
-            if (pass_p == 0) {
-                npairs = cnt;
-                pair_i = gdft_take((size_t)(npairs > 0 ? npairs : 1) * sizeof(int));
-                pair_j = gdft_take((size_t)(npairs > 0 ? npairs : 1) * sizeof(int));
+        }
+        if (pass_p == 0) {
+            npairs = cnt;
+            pair_i = gdft_take((size_t)(npairs > 0 ? npairs : 1) * sizeof(int));
+            pair_j = gdft_take((size_t)(npairs > 0 ? npairs : 1) * sizeof(int));
+            if (!pair_i || !pair_j) {
+                gdft_arena_free(mark);
+                return -1;
             }
         }
-    } else {
-        npairs = (nf * (nf - 1)) / 2;
-        pair_i = gdft_take((size_t)(npairs > 0 ? npairs : 1) * sizeof(int));
-        pair_j = gdft_take((size_t)(npairs > 0 ? npairs : 1) * sizeof(int));
-        int cnt = 0;
-        for (int I = 0; I < nf; I++)
-            for (int J = I + 1; J < nf; J++) {
-                pair_i[cnt] = I;
-                pair_j[cnt] = J;
-                cnt++;
-            }
     }
 
     double *d2_scf = gdft_take_zeros((size_t)(npairs > 0 ? npairs : 1) * sizeof(double));
@@ -846,11 +873,21 @@ int gdft_fmo_graph_build(int n_frag, const double *frag_centroids, double r_cut_
     g_out->n_trimers = nt;
     if (nd > 0) {
         g_out->dimer_ij = (int *)calloc((size_t)(nd * 2), sizeof(int));
-        if (g_out->dimer_ij) memcpy(g_out->dimer_ij, d_ij, (size_t)(nd * 2) * sizeof(int));
+        if (!g_out->dimer_ij) {
+            gdft_arena_free(am);
+            return -1;
+        }
+        memcpy(g_out->dimer_ij, d_ij, (size_t)(nd * 2) * sizeof(int));
     }
     if (nt > 0) {
         g_out->trimer_ijk = (int *)calloc((size_t)(nt * 3), sizeof(int));
-        if (g_out->trimer_ijk) memcpy(g_out->trimer_ijk, t_ijk, (size_t)(nt * 3) * sizeof(int));
+        if (!g_out->trimer_ijk) {
+            free(g_out->dimer_ij);
+            g_out->dimer_ij = NULL;
+            gdft_arena_free(am);
+            return -1;
+        }
+        memcpy(g_out->trimer_ijk, t_ijk, (size_t)(nt * 3) * sizeof(int));
     }
     gdft_arena_free(am);
     return 0;

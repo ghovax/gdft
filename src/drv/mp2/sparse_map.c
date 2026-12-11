@@ -113,76 +113,70 @@ static double shell_pair_doi(const gdft_mol *m, int64_t s1, int64_t s2) {
 }
 
 typedef struct {
-    double lo[3], cw[3];
-    int64_t nc[3];
+    double lo[3], inv_cw;
+    int64_t nbuck;
     int64_t *head, *next;
+    int64_t *cx, *cy, *cz;
 } smap_cells;
 
-static void smap_cells_build(const gdft_mol *m, int64_t nbas, double cell_w, smap_cells *c) {
-    double lo[3] = { 1e30, 1e30, 1e30 }, hi[3] = { -1e30, -1e30, -1e30 };
-    for (int64_t s = 0; s < nbas; s++) {
-        const double *r = m->xyz_d + (size_t)m->sh_atm[s] * 3;
-        for (int k = 0; k < 3; k++) {
-            if (r[k] < lo[k]) lo[k] = r[k];
-            if (r[k] > hi[k]) hi[k] = r[k];
-        }
-    }
-    const double base_w = cell_w > 1.0 ? cell_w : 1.0;
-    for (int k = 0; k < 3; k++) {
-        const double span = hi[k] - lo[k] + 1e-6;
-        double w = base_w;
-        int64_t n = (int64_t)ceil(span / w);
-        if (n < 1) n = 1;
-        if (n > 64) {
-            n = 64;
-            w = span / 64.0;
-        }
-        c->lo[k] = lo[k];
-        c->cw[k] = w;
-        c->nc[k] = n;
-    }
-    const int64_t ncell = c->nc[0] * c->nc[1] * c->nc[2];
-    c->head = gdft_take((size_t)ncell * sizeof(int64_t));
-    c->next = gdft_take((size_t)nbas * sizeof(int64_t));
-    for (int64_t i = 0; i < ncell; i++)
-        c->head[i] = -1;
-    for (int64_t s = 0; s < nbas; s++) {
-        const double *r = m->xyz_d + (size_t)m->sh_atm[s] * 3;
-        int64_t ix = (int64_t)floor((r[0] - c->lo[0]) / c->cw[0]);
-        int64_t iy = (int64_t)floor((r[1] - c->lo[1]) / c->cw[1]);
-        int64_t iz = (int64_t)floor((r[2] - c->lo[2]) / c->cw[2]);
-        if (ix < 0) ix = 0;
-        if (ix >= c->nc[0]) ix = c->nc[0] - 1;
-        if (iy < 0) iy = 0;
-        if (iy >= c->nc[1]) iy = c->nc[1] - 1;
-        if (iz < 0) iz = 0;
-        if (iz >= c->nc[2]) iz = c->nc[2] - 1;
-        const int64_t cid = (ix * c->nc[1] + iy) * c->nc[2] + iz;
-        c->next[s] = c->head[cid];
-        c->head[cid] = s;
-    }
+static inline int64_t smap_cell_hash(int64_t ix, int64_t iy, int64_t iz, int64_t bmask) {
+    const uint64_t h = (uint64_t)ix * 73856093ULL ^ (uint64_t)iy * 19349663ULL ^ (uint64_t)iz * 83492791ULL;
+    return (int64_t)(h & (uint64_t)bmask);
 }
 
 static inline void smap_cell_coords(const smap_cells *c, const double *r, int64_t *ix, int64_t *iy, int64_t *iz) {
-    int64_t x = (int64_t)floor((r[0] - c->lo[0]) / c->cw[0]);
-    int64_t y = (int64_t)floor((r[1] - c->lo[1]) / c->cw[1]);
-    int64_t z = (int64_t)floor((r[2] - c->lo[2]) / c->cw[2]);
-    if (x < 0) x = 0;
-    if (x >= c->nc[0]) x = c->nc[0] - 1;
-    if (y < 0) y = 0;
-    if (y >= c->nc[1]) y = c->nc[1] - 1;
-    if (z < 0) z = 0;
-    if (z >= c->nc[2]) z = c->nc[2] - 1;
-    *ix = x;
-    *iy = y;
-    *iz = z;
+    *ix = (int64_t)floor((r[0] - c->lo[0]) * c->inv_cw);
+    *iy = (int64_t)floor((r[1] - c->lo[1]) * c->inv_cw);
+    *iz = (int64_t)floor((r[2] - c->lo[2]) * c->inv_cw);
 }
 
-static void smap_build_doi_csr(const gdft_mol *m, int64_t nbas, smap_cells *cells,
+static int smap_cells_build(const gdft_mol *m, int64_t nbas, double cell_w, smap_cells *c) {
+    double lo[3] = { 1e30, 1e30, 1e30 };
+    for (int64_t s = 0; s < nbas; s++) {
+        const double *r = m->xyz_d + (size_t)m->sh_atm[s] * 3;
+        for (int k = 0; k < 3; k++)
+            if (r[k] < lo[k]) lo[k] = r[k];
+    }
+    const double base_w = cell_w > 1.0 ? cell_w : 1.0;
+    c->lo[0] = lo[0];
+    c->lo[1] = lo[1];
+    c->lo[2] = lo[2];
+    c->inv_cw = 1.0 / base_w;
+    int64_t nbuck = 16;
+    while (nbuck < 4 * nbas)
+        nbuck <<= 1;
+    c->nbuck = nbuck;
+    c->head = gdft_take((size_t)nbuck * sizeof(int64_t));
+    c->next = gdft_take((size_t)nbas * sizeof(int64_t));
+    c->cx = gdft_take((size_t)nbas * sizeof(int64_t));
+    c->cy = gdft_take((size_t)nbas * sizeof(int64_t));
+    c->cz = gdft_take((size_t)nbas * sizeof(int64_t));
+    if (!c->head || !c->next || !c->cx || !c->cy || !c->cz)
+        return -1;
+    for (int64_t i = 0; i < nbuck; i++)
+        c->head[i] = -1;
+    const int64_t bmask = nbuck - 1;
+    for (int64_t s = 0; s < nbas; s++) {
+        const double *r = m->xyz_d + (size_t)m->sh_atm[s] * 3;
+        int64_t ix, iy, iz;
+        smap_cell_coords(c, r, &ix, &iy, &iz);
+        c->cx[s] = ix;
+        c->cy[s] = iy;
+        c->cz[s] = iz;
+        const int64_t h = smap_cell_hash(ix, iy, iz, bmask);
+        c->next[s] = c->head[h];
+        c->head[h] = s;
+    }
+    return 0;
+}
+
+static int smap_build_doi_csr(const gdft_mol *m, int64_t nbas, smap_cells *cells,
     int64_t **doi_off_out, int64_t **doi_idx_out, double **doi_val_out) {
     /* Compute per-shell Gaussian bounding radii r_sh[s] = sqrt(45.0 / alpha_min) for exact DOI and Schwarz screening */
     double *r_sh = gdft_take((size_t)nbas * sizeof(double));
     double *doi_diag = gdft_take((size_t)nbas * sizeof(double));
+    if (!r_sh || !doi_diag)
+        return -1;
     double max_r_sh = 1.0;
     for (int64_t s = 0; s < nbas; s++) {
         const int *bs = m->bas + s * BAS_SLOTS;
@@ -201,11 +195,15 @@ static void smap_build_doi_csr(const gdft_mol *m, int64_t nbas, smap_cells *cell
         doi_diag[s] = shell_pair_doi(m, s, s);
     }
 
-    /* Build 3D spatial cell list over AO shells */
-    smap_cells_build(m, nbas, 2.0 * max_r_sh, cells);
+    /* Build unbounded 3D spatial hash over AO shells */
+    if (smap_cells_build(m, nbas, 2.0 * max_r_sh, cells) != 0)
+        return -1;
+    const int64_t bmask = cells->nbuck - 1;
 
     /* Build sparse CSR AO-shell DOI matrix (exact zero outside r_sh[s1] + r_sh[s2]) */
     int64_t *doi_off = gdft_take_zeros((size_t)(nbas + 1) * sizeof(int64_t));
+    if (!doi_off)
+        return -1;
     for (int64_t s1 = 0; s1 < nbas; s1++) {
         const double *r1 = m->xyz_d + (size_t)m->sh_atm[s1] * 3;
         int64_t ix, iy, iz;
@@ -213,14 +211,14 @@ static void smap_build_doi_csr(const gdft_mol *m, int64_t nbas, smap_cells *cell
         int64_t cnt = 0;
         for (int64_t dx = -1; dx <= 1; dx++) {
             const int64_t jx = ix + dx;
-            if (jx < 0 || jx >= cells->nc[0]) continue;
             for (int64_t dy = -1; dy <= 1; dy++) {
                 const int64_t jy = iy + dy;
-                if (jy < 0 || jy >= cells->nc[1]) continue;
                 for (int64_t dz = -1; dz <= 1; dz++) {
                     const int64_t jz = iz + dz;
-                    if (jz < 0 || jz >= cells->nc[2]) continue;
-                    for (int64_t s2 = cells->head[(jx * cells->nc[1] + jy) * cells->nc[2] + jz]; s2 >= 0; s2 = cells->next[s2]) {
+                    const int64_t h = smap_cell_hash(jx, jy, jz, bmask);
+                    for (int64_t s2 = cells->head[h]; s2 >= 0; s2 = cells->next[s2]) {
+                        if (cells->cx[s2] != jx || cells->cy[s2] != jy || cells->cz[s2] != jz)
+                            continue;
                         const double *r2 = m->xyz_d + (size_t)m->sh_atm[s2] * 3;
                         const double rx = r1[0] - r2[0], ry = r1[1] - r2[1], rz = r1[2] - r2[2];
                         const double rcut = r_sh[s1] + r_sh[s2];
@@ -235,6 +233,8 @@ static void smap_build_doi_csr(const gdft_mol *m, int64_t nbas, smap_cells *cell
     const int64_t doi_nnz = doi_off[nbas];
     int64_t *doi_idx = gdft_take((size_t)(doi_nnz > 0 ? doi_nnz : 1) * sizeof(int64_t));
     double *doi_val = gdft_take((size_t)(doi_nnz > 0 ? doi_nnz : 1) * sizeof(double));
+    if (!doi_idx || !doi_val)
+        return -1;
     for (int64_t s1 = 0; s1 < nbas; s1++) {
         const double *r1 = m->xyz_d + (size_t)m->sh_atm[s1] * 3;
         const double d1 = doi_diag[s1];
@@ -243,14 +243,14 @@ static void smap_build_doi_csr(const gdft_mol *m, int64_t nbas, smap_cells *cell
         int64_t pos = doi_off[s1];
         for (int64_t dx = -1; dx <= 1; dx++) {
             const int64_t jx = ix + dx;
-            if (jx < 0 || jx >= cells->nc[0]) continue;
             for (int64_t dy = -1; dy <= 1; dy++) {
                 const int64_t jy = iy + dy;
-                if (jy < 0 || jy >= cells->nc[1]) continue;
                 for (int64_t dz = -1; dz <= 1; dz++) {
                     const int64_t jz = iz + dz;
-                    if (jz < 0 || jz >= cells->nc[2]) continue;
-                    for (int64_t s2 = cells->head[(jx * cells->nc[1] + jy) * cells->nc[2] + jz]; s2 >= 0; s2 = cells->next[s2]) {
+                    const int64_t h = smap_cell_hash(jx, jy, jz, bmask);
+                    for (int64_t s2 = cells->head[h]; s2 >= 0; s2 = cells->next[s2]) {
+                        if (cells->cx[s2] != jx || cells->cy[s2] != jy || cells->cz[s2] != jz)
+                            continue;
                         const double *r2 = m->xyz_d + (size_t)m->sh_atm[s2] * 3;
                         const double rx = r1[0] - r2[0], ry = r1[1] - r2[1], rz = r1[2] - r2[2];
                         const double rcut = r_sh[s1] + r_sh[s2];
@@ -272,6 +272,7 @@ static void smap_build_doi_csr(const gdft_mol *m, int64_t nbas, smap_cells *cell
     *doi_off_out = doi_off;
     *doi_idx_out = doi_idx;
     *doi_val_out = doi_val;
+    return 0;
 }
 
 static int smap_grow_i64(int64_t **buf, int64_t *cap, int64_t need) {
@@ -335,7 +336,7 @@ static int smap_build_lmo_domains(gdft_smap *sm, const gdft_job *job, const gdft
     int64_t *lmo_sh_off = gdft_take_zeros((size_t)(o + 1) * sizeof(int64_t));
     int64_t *lmo_sh_idx = malloc((size_t)cap_lmo * sizeof(int64_t));
     if (!sm->atm_off || !sm->atm_idx || !sm->ao_sh_off || !sm->ao_sh_idx || !sm->pao_off || !sm->pao_idx
-        || !sm->aux_sh_off || !sm->aux_sh_idx || !lmo_sh_idx) {
+        || !sm->aux_sh_off || !sm->aux_sh_idx || !lmo_sh_off || !lmo_sh_idx) {
         free(lmo_sh_idx);
         return -1;
     }
@@ -474,10 +475,13 @@ static int smap_build_lmo_domains(gdft_smap *sm, const gdft_job *job, const gdft
     return 0;
 }
 
-static void smap_build_schwarz_csr(const gdft_wfn *w, const gdft_mol *m, const smap_cells *cells,
+static int smap_build_schwarz_csr(const gdft_wfn *w, const gdft_mol *m, const smap_cells *cells,
     int64_t nbas, int64_t **sp_off_out, int64_t **sp_idx_out) {
-    /* Build sparse AO-shell Schwarz neighbor CSR via spatial cell list */
+    /* Build sparse AO-shell Schwarz neighbor CSR via unbounded spatial hash */
+    const int64_t bmask = cells->nbuck - 1;
     int64_t *sp_off = gdft_take_zeros((size_t)(nbas + 1) * sizeof(int64_t));
+    if (!sp_off)
+        return -1;
     for (int64_t s1 = 0; s1 < nbas; s1++) {
         int64_t cnt = 0;
         if (!w->schwarz) {
@@ -488,14 +492,14 @@ static void smap_build_schwarz_csr(const gdft_wfn *w, const gdft_mol *m, const s
             smap_cell_coords(cells, r1, &ix, &iy, &iz);
             for (int64_t dx = -1; dx <= 1; dx++) {
                 const int64_t jx = ix + dx;
-                if (jx < 0 || jx >= cells->nc[0]) continue;
                 for (int64_t dy = -1; dy <= 1; dy++) {
                     const int64_t jy = iy + dy;
-                    if (jy < 0 || jy >= cells->nc[1]) continue;
                     for (int64_t dz = -1; dz <= 1; dz++) {
                         const int64_t jz = iz + dz;
-                        if (jz < 0 || jz >= cells->nc[2]) continue;
-                        for (int64_t s2 = cells->head[(jx * cells->nc[1] + jy) * cells->nc[2] + jz]; s2 >= 0; s2 = cells->next[s2]) {
+                        const int64_t h = smap_cell_hash(jx, jy, jz, bmask);
+                        for (int64_t s2 = cells->head[h]; s2 >= 0; s2 = cells->next[s2]) {
+                            if (cells->cx[s2] != jx || cells->cy[s2] != jy || cells->cz[s2] != jz)
+                                continue;
                             if (w->schwarz[s1 * nbas + s2] >= 1.0e-10)
                                 cnt++;
                         }
@@ -507,6 +511,8 @@ static void smap_build_schwarz_csr(const gdft_wfn *w, const gdft_mol *m, const s
     }
     const int64_t sp_nnz = sp_off[nbas];
     int64_t *sp_idx = gdft_take((size_t)(sp_nnz > 0 ? sp_nnz : 1) * sizeof(int64_t));
+    if (!sp_idx)
+        return -1;
     for (int64_t s1 = 0; s1 < nbas; s1++) {
         int64_t pos = sp_off[s1];
         if (!w->schwarz) {
@@ -518,14 +524,14 @@ static void smap_build_schwarz_csr(const gdft_wfn *w, const gdft_mol *m, const s
             smap_cell_coords(cells, r1, &ix, &iy, &iz);
             for (int64_t dx = -1; dx <= 1; dx++) {
                 const int64_t jx = ix + dx;
-                if (jx < 0 || jx >= cells->nc[0]) continue;
                 for (int64_t dy = -1; dy <= 1; dy++) {
                     const int64_t jy = iy + dy;
-                    if (jy < 0 || jy >= cells->nc[1]) continue;
                     for (int64_t dz = -1; dz <= 1; dz++) {
                         const int64_t jz = iz + dz;
-                        if (jz < 0 || jz >= cells->nc[2]) continue;
-                        for (int64_t s2 = cells->head[(jx * cells->nc[1] + jy) * cells->nc[2] + jz]; s2 >= 0; s2 = cells->next[s2]) {
+                        const int64_t h = smap_cell_hash(jx, jy, jz, bmask);
+                        for (int64_t s2 = cells->head[h]; s2 >= 0; s2 = cells->next[s2]) {
+                            if (cells->cx[s2] != jx || cells->cy[s2] != jy || cells->cz[s2] != jz)
+                                continue;
                             if (w->schwarz[s1 * nbas + s2] >= 1.0e-10)
                                 sp_idx[pos++] = s2;
                         }
@@ -537,9 +543,10 @@ static void smap_build_schwarz_csr(const gdft_wfn *w, const gdft_mol *m, const s
     }
     *sp_off_out = sp_off;
     *sp_idx_out = sp_idx;
+    return 0;
 }
 
-static int smap_pack_ext_meta(gdft_smap *sm, const gdft_mol *m, const gdft_dfit *df,
+static int smap_pack_pair_meta(gdft_smap *sm, const gdft_mol *m, const gdft_dfit *df,
     const int64_t *lmo_sh_off, const int64_t *lmo_sh_idx, const int64_t *sp_off, const int64_t *sp_idx,
     int64_t nnz_lmo, int64_t nnz_aux, int64_t max_sh_fn) {
     const int64_t o = sm->o, nbas = sm->nbas;
@@ -550,14 +557,13 @@ static int smap_pack_ext_meta(gdft_smap *sm, const gdft_mol *m, const gdft_dfit 
     int64_t cap_ext = o * 64 + 128;
     int64_t *ext_idx_tmp = malloc((size_t)cap_ext * sizeof(int64_t));
     int64_t *ext_fn_tmp = malloc((size_t)cap_ext * sizeof(int64_t));
-    if (!sm->ext_fn_cnt || !sm->g_lmo || !ext_idx_tmp || !ext_fn_tmp) {
+    uint8_t *sh_seen = gdft_take_zeros((size_t)nbas);
+    int64_t *sh_touch = gdft_take((size_t)nbas * sizeof(int64_t));
+    if (!sm->ext_fn_cnt || !sm->g_lmo || !ext_off_tmp || !ext_idx_tmp || !ext_fn_tmp || !sh_seen || !sh_touch) {
         free(ext_idx_tmp);
         free(ext_fn_tmp);
         return -1;
     }
-
-    uint8_t *sh_seen = gdft_take_zeros((size_t)nbas);
-    int64_t *sh_touch = gdft_take((size_t)nbas * sizeof(int64_t));
     int64_t pe = 0;
     for (int64_t i = 0; i < o; i++) {
         ext_off_tmp[i] = pe;
@@ -844,7 +850,11 @@ int gdft_smap_init(gdft_smap *sm, const gdft_wfn *w, const gdft_job *job, const 
     smap_cells cells;
     int64_t *doi_off = NULL, *doi_idx = NULL;
     double *doi_val = NULL;
-    smap_build_doi_csr(m, nbas, &cells, &doi_off, &doi_idx, &doi_val);
+    if (smap_build_doi_csr(m, nbas, &cells, &doi_off, &doi_idx, &doi_val) != 0) {
+        gdft_arena_free(mark);
+        gdft_smap_free(sm, job);
+        return -1;
+    }
 
     const int full_domain = (t_cut_do <= 0.0 && t_cut_mkn <= 0.0);
     int64_t *lmo_sh_off = NULL, *lmo_sh_idx = NULL;
@@ -862,7 +872,12 @@ int gdft_smap_init(gdft_smap *sm, const gdft_wfn *w, const gdft_job *job, const 
     }
 
     int64_t *sp_off = NULL, *sp_idx = NULL;
-    smap_build_schwarz_csr(w, m, &cells, nbas, &sp_off, &sp_idx);
+    if (smap_build_schwarz_csr(w, m, &cells, nbas, &sp_off, &sp_idx) != 0) {
+        free(lmo_sh_idx);
+        gdft_arena_free(mark);
+        gdft_smap_free(sm, job);
+        return -1;
+    }
 
     if (job->ci->opt_eri3c)
         job->ci->opt_eri3c(&sm->opt_3c, (int *)m->atm, m->natm, df->bas, (int)df->nsh, df->env);
@@ -876,7 +891,7 @@ int gdft_smap_init(gdft_smap *sm, const gdft_wfn *w, const gdft_job *job, const 
             max_sh_fn = d;
     }
 
-    const int pack_rc = smap_pack_ext_meta(sm, m, df, lmo_sh_off, lmo_sh_idx, sp_off, sp_idx, pl, pq, max_sh_fn);
+    const int pack_rc = smap_pack_pair_meta(sm, m, df, lmo_sh_off, lmo_sh_idx, sp_off, sp_idx, pl, pq, max_sh_fn);
     free(lmo_sh_idx);
     if (pack_rc || smap_fill_g_lmo(sm, job, m, df, lmo_ao, sp_off, sp_idx, pq, max_sh_fn, full_domain)) {
         gdft_arena_free(mark);
