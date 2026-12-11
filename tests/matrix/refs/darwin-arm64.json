@@ -685,5 +685,79 @@
     "energy_ha": -75.47571374677544,
     "zpe_ha": 0.008813320721878482,
     "freq_max_cm": 3868.6006286752477
+  },
+  "h2o__def2-svp__lo_boys_b3lyp": {
+    "wall_s": 0.533829,
+    "energy_ha": -76.35815198241345
+  },
+  "ch4__def2-svp__lo_boys_b3lyp": {
+    "wall_s": 0.619917,
+    "energy_ha": -40.48758417604162
+  },
+  "h2__def2-svp__lo_pm_pbe0": {
+    "wall_s": 0.122291,
+    "energy_ha": -1.1635403242720943
+  },
+  "ch4__def2-svp__lo_pm_pbe0": {
+    "wall_s": 0.665545,
+    "energy_ha": -40.42840353426696
+  },
+  "c2h4__def2-tzvp__lo_pm_pbe0": {
+    "wall_s": 1.776244,
+    "energy_ha": -78.5121896963336
+  },
+  "h2__def2-svp__lo_er_b3lyp": {
+    "wall_s": 0.079303,
+    "energy_ha": -1.173572985343374
+  },
+  "h2o__def2-svp__symm_orb_pbe0": {
+    "wall_s": 0.279629,
+    "energy_ha": -76.27627016932087
+  },
+  "ch4__def2-svp__symm_orb_pbe0": {
+    "wall_s": 0.418634,
+    "energy_ha": -40.42840353426696
+  },
+  "h2o__def2-svp__freq_pbe0": {
+    "wall_s": 4.728885,
+    "energy_ha": -76.27627016932087,
+    "zpe_ha": 0.02181941554841716,
+    "freq_max_cm": 4037.3487699456123
+  },
+  "ch4__def2-svp__freq_pbe0": {
+    "wall_s": 7.811063,
+    "energy_ha": -40.42840353426696,
+    "zpe_ha": 0.04523282434575451,
+    "freq_max_cm": 3275.691091184858
+  },
+  "no_rad__def2-svp__utddft_pbe0": {
+    "wall_s": 8.33381,
+    "energy_ha": -129.65063399358027,
+    "exc_ev_0": 6.211423133881813
+  },
+  "o2_trip__def2-qzvp__utddft_pbe0": {
+    "wall_s": 46.410597,
+    "energy_ha": -150.24249030645444,
+    "exc_ev_0": 5.946297329230247
+  },
+  "bf2_chelate_no2_0__sto-3g__rks_veff_cubegen_b3lyp": {
+    "wall_s": 119.382848,
+    "energy_ha": -1316.2449594947925,
+    "e_trial_ha": -1316.2438193230055
+  },
+  "bf2_chelate_ome_0__sto-3g__tddft_chelate_b3lyp": {
+    "wall_s": 1309.447884,
+    "energy_ha": -1227.6072448207735,
+    "exc_ev_0": 2.3239765151970873
+  },
+  "bf2_chelate_no2_0__sto-3g__tda_nto_b3lyp": {
+    "wall_s": 376.064728,
+    "energy_ha": -1316.2449594947925,
+    "exc_ev_0": 2.2144335574437366
+  },
+  "bf2_chelate_ph_0_cat__sto-3g__utda_chelate_b3lyp": {
+    "wall_s": 529.740385,
+    "energy_ha": -1114.3797065979195,
+    "exc_ev_0": 0.3752108846542715
   }
 }

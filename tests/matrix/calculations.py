@@ -9195,3 +9195,527 @@ def calc_cpcm_acn_b3lyp(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
     del spec
     mf = _make_mf(mol, "b3lyp").CPCM(eps=35.69).run()
     return {"energy_ha": float(mf.e_tot), "converged": bool(mf.converged)}
+
+
+_CHELATE_B3LYP_MOLS = frozenset(("bf2_chelate_no2_0", "bf2_chelate_ome_0"))
+_CHELATE_PBE0_MOLS = frozenset(("bf2_chelate_ph_45", "bf2_chelate_no2_0"))
+_CHELATE_M062X_MOLS = frozenset(("bf2_chelate_ph_45",))
+_CHELATE_PBE_MOLS = frozenset(("bf2_chelate_nh2_45", "bf2_chelate_nme2_90"))
+_CHELATE_CPCM_B3LYP_MOLS = frozenset(("bf2_chelate_no2_0", "bf2_chelate_ome_0"))
+_CHELATE_CPCM_CAM_MOLS = frozenset(("bf2_chelate_ph_45", "bf2_chelate_nme2_90"))
+_CHELATE_NTO_TDA_MOLS = frozenset(("bf2_chelate_no2_0", "bf2_chelate_nme2_90"))
+_CHELATE_NTO_WB97_MOLS = frozenset(("bf2_chelate_ph_45", "bf2_chelate_ome_0"))
+_CHELATE_CUBE_MOLS = frozenset(
+    ("bf2_chelate_no2_0", "bf2_chelate_ph_45", "bf2_chelate_ome_0")
+)
+
+
+def _pyscf_td_acn_oracle(
+    xc: str, nstates: int
+) -> Callable[[Any, MoleculeSpec], dict[str, Any]]:
+    def _oracle(m: Any, spec: MoleculeSpec) -> dict[str, Any]:
+        from pyscf import solvent, tdscf
+
+        mf = _pyscf_mf(m, spec, xc, df=True).PCM()
+        mf.with_solvent = solvent.PCM(m)
+        mf.with_solvent.method = "C-PCM"
+        mf.with_solvent.eps = 35.69
+        mf = mf.run()
+        td = tdscf.TDDFT(mf)
+        td.nstates = nstates
+        td.kernel()
+        e_ev = np.asarray(td.e, dtype=np.float64) * 27.211386245988
+        return {
+            "energy_ha": float(mf.e_tot),
+            "exc_ev_0": float(e_ev[0]) if len(e_ev) > 0 else 0.0,
+        }
+
+    return _oracle
+
+
+def _pyscf_td_nstates_oracle(
+    xc: str, *, tda: bool, nstates: int
+) -> Callable[[Any, MoleculeSpec], dict[str, Any]]:
+    def _oracle(m: Any, spec: MoleculeSpec) -> dict[str, Any]:
+        from pyscf import tdscf
+
+        py_xc = "hyb_gga_xc_wb97x_d" if xc == "wb97x-d" else xc
+        mf = _pyscf_mf(m, spec, py_xc, df=True).run()
+        td = tdscf.TDA(mf) if tda else tdscf.TDDFT(mf)
+        td.nstates = nstates
+        td.kernel()
+        e_ev = np.asarray(td.e, dtype=np.float64) * 27.211386245988
+        return {
+            "energy_ha": float(mf.e_tot),
+            "exc_ev_0": float(e_ev[0]) if len(e_ev) > 0 else 0.0,
+        }
+
+    return _oracle
+
+
+@register_calc(
+    "tddft_chelate_b3lyp",
+    category="td",
+    tags=("gen_stress", "chromophore", "chelate", "td"),
+    applies=lambda m: m.name in _CHELATE_B3LYP_MOLS,
+    default_timeout=600.0,
+    cost_rank=62,
+    pyscf_fn=_pyscf_td_nstates_oracle("b3lyp", tda=False, nstates=5),
+)
+def calc_tddft_chelate_b3lyp(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
+    """Full Casida TDDFT (nstates=5) at B3LYP on bis-BF2 chelates."""
+    del spec
+    mf = _make_mf(mol, "b3lyp").run()
+    td = gdft.tdscf.TDDFT(mf, nstates=5).run()
+    e_ev = np.asarray(td.e, dtype=np.float64) * 27.211386245988
+    osc = np.asarray(td.oscillator_strength(), dtype=np.float64)
+    return {
+        "energy_ha": float(mf.e_tot),
+        "converged": bool(mf.converged and np.all(td.converged)),
+        "nstates": len(e_ev),
+        "exc_ev_0": float(e_ev[0]),
+        "f1": float(osc[0]),
+    }
+
+
+@register_calc(
+    "tddft_chelate_pbe0",
+    category="td",
+    tags=("gen_stress", "chromophore", "chelate", "td"),
+    applies=lambda m: m.name in _CHELATE_PBE0_MOLS,
+    default_timeout=600.0,
+    cost_rank=63,
+    pyscf_fn=_pyscf_td_nstates_oracle("pbe0", tda=False, nstates=4),
+)
+def calc_tddft_chelate_pbe0(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
+    """Full Casida TDDFT (nstates=4) at PBE0 on bis-BF2 chelates."""
+    del spec
+    mf = _make_mf(mol, "pbe0").run()
+    td = gdft.tdscf.TDDFT(mf, nstates=4).run()
+    e_ev = np.asarray(td.e, dtype=np.float64) * 27.211386245988
+    osc = np.asarray(td.oscillator_strength(), dtype=np.float64)
+    return {
+        "energy_ha": float(mf.e_tot),
+        "converged": bool(mf.converged and np.all(td.converged)),
+        "nstates": len(e_ev),
+        "exc_ev_0": float(e_ev[0]),
+        "f1": float(osc[0]),
+    }
+
+
+@register_calc(
+    "tddft_chelate_m062x",
+    category="td",
+    tags=("gen_stress", "chromophore", "chelate", "td"),
+    applies=lambda m: m.name in _CHELATE_M062X_MOLS,
+    default_timeout=600.0,
+    cost_rank=64,
+    pyscf_fn=_pyscf_td_nstates_oracle("m06-2x", tda=False, nstates=3),
+)
+def calc_tddft_chelate_m062x(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
+    """Full Casida TDDFT (nstates=3) at M06-2X on twisted phenyl bis-BF2 chelate."""
+    del spec
+    mf = _make_mf(mol, "m06-2x").run()
+    td = gdft.tdscf.TDDFT(mf, nstates=3).run()
+    e_ev = np.asarray(td.e, dtype=np.float64) * 27.211386245988
+    osc = np.asarray(td.oscillator_strength(), dtype=np.float64)
+    return {
+        "energy_ha": float(mf.e_tot),
+        "converged": bool(mf.converged and np.all(td.converged)),
+        "nstates": len(e_ev),
+        "exc_ev_0": float(e_ev[0]),
+        "f1": float(osc[0]),
+    }
+
+
+@register_calc(
+    "tddft_chelate_pbe",
+    category="td",
+    tags=("gen_stress", "chromophore", "chelate", "td"),
+    applies=lambda m: m.name in _CHELATE_PBE_MOLS,
+    default_timeout=600.0,
+    cost_rank=65,
+    pyscf_fn=_pyscf_td_nstates_oracle("pbe", tda=False, nstates=3),
+)
+def calc_tddft_chelate_pbe(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
+    """Full Casida TDDFT (nstates=3) at PBE on def2-tzvp and 6-311++g** bis-BF2 chelates."""
+    del spec
+    mf = _make_mf(mol, "pbe").run()
+    td = gdft.tdscf.TDDFT(mf, nstates=3).run()
+    e_ev = np.asarray(td.e, dtype=np.float64) * 27.211386245988
+    osc = np.asarray(td.oscillator_strength(), dtype=np.float64)
+    return {
+        "energy_ha": float(mf.e_tot),
+        "converged": bool(mf.converged and np.all(td.converged)),
+        "nstates": len(e_ev),
+        "exc_ev_0": float(e_ev[0]),
+        "f1": float(osc[0]),
+    }
+
+
+@register_calc(
+    "utda_chelate_b3lyp",
+    category="td",
+    tags=("gen_stress", "chromophore", "chelate", "td"),
+    applies=lambda m: m.name == "bf2_chelate_ph_0_cat",
+    default_timeout=600.0,
+    cost_rank=66,
+    pyscf_fn=_pyscf_td_nstates_oracle("b3lyp", tda=True, nstates=3),
+)
+def calc_utda_chelate_b3lyp(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
+    """Unrestricted TDA (nstates=3) at UB3LYP on bis-BF2 chelate radical cation."""
+    del spec
+    mf = gdft.dft.UKS(mol, xc="b3lyp").run()
+    td = gdft.tdscf.TDA(mf, nstates=3).run()
+    e_ev = np.asarray(td.e, dtype=np.float64) * 27.211386245988
+    return {
+        "energy_ha": float(mf.e_tot),
+        "converged": bool(mf.converged and np.all(td.converged)),
+        "nstates": len(e_ev),
+        "exc_ev_0": float(e_ev[0]),
+    }
+
+
+@register_calc(
+    "utddft_pbe0",
+    category="td",
+    tags=("td", "open_shell"),
+    applies=lambda m: m.name in ("no_rad", "o2_trip"),
+    default_timeout=300.0,
+    cost_rank=42,
+    pyscf_fn=_pyscf_td_nstates_oracle("pbe0", tda=False, nstates=3),
+)
+def calc_utddft_pbe0(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
+    """Unrestricted full Casida TDDFT (nstates=3) at UPBE0 on open-shell radicals."""
+    del spec
+    mf = gdft.dft.UKS(mol, xc="pbe0").run()
+    td = gdft.tdscf.TDDFT(mf, nstates=3).run()
+    e_ev = np.asarray(td.e, dtype=np.float64) * 27.211386245988
+    return {
+        "energy_ha": float(mf.e_tot),
+        "converged": bool(mf.converged and np.all(td.converged)),
+        "nstates": len(e_ev),
+        "exc_ev_0": float(e_ev[0]),
+    }
+
+
+@register_calc(
+    "tddft_cpcm_acn_b3lyp",
+    category="solv",
+    tags=("gen_stress", "chromophore", "chelate", "solv", "td"),
+    applies=lambda m: m.name in _CHELATE_CPCM_B3LYP_MOLS,
+    default_timeout=600.0,
+    cost_rank=67,
+    pyscf_fn=_pyscf_td_acn_oracle("b3lyp", nstates=3),
+)
+def calc_tddft_cpcm_acn_b3lyp(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
+    """Full Casida TDDFT (nstates=3) in CPCM acetonitrile (eps=35.69) at B3LYP."""
+    del spec
+    mf = gdft.solvent.CPCM(_make_mf(mol, "b3lyp"), eps=35.69).run()
+    td = gdft.tdscf.TDDFT(mf, nstates=3).run()
+    e_ev = np.asarray(td.e, dtype=np.float64) * 27.211386245988
+    return {
+        "energy_ha": float(mf.e_tot),
+        "converged": bool(mf.converged and np.all(td.converged)),
+        "nstates": len(e_ev),
+        "exc_ev_0": float(e_ev[0]),
+    }
+
+
+@register_calc(
+    "tddft_cpcm_acn_cam",
+    category="solv",
+    tags=("gen_stress", "chromophore", "chelate", "solv", "td"),
+    applies=lambda m: m.name in _CHELATE_CPCM_CAM_MOLS,
+    default_timeout=600.0,
+    cost_rank=68,
+    pyscf_fn=_pyscf_td_acn_oracle("cam-b3lyp", nstates=2),
+)
+def calc_tddft_cpcm_acn_cam(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
+    """Full Casida TDDFT (nstates=2) in CPCM acetonitrile (eps=35.69) at CAM-B3LYP."""
+    del spec
+    mf = gdft.solvent.CPCM(_make_mf(mol, "cam-b3lyp"), eps=35.69).run()
+    td = gdft.tdscf.TDDFT(mf, nstates=2).run()
+    e_ev = np.asarray(td.e, dtype=np.float64) * 27.211386245988
+    return {
+        "energy_ha": float(mf.e_tot),
+        "converged": bool(mf.converged and np.all(td.converged)),
+        "nstates": len(e_ev),
+        "exc_ev_0": float(e_ev[0]),
+    }
+
+
+@register_calc(
+    "tda_nto_b3lyp",
+    category="td",
+    tags=("gen_stress", "chromophore", "chelate", "td"),
+    applies=lambda m: m.name in _CHELATE_NTO_TDA_MOLS,
+    default_timeout=600.0,
+    cost_rank=61,
+    pyscf_fn=_pyscf_td_nstates_oracle("b3lyp", tda=True, nstates=4),
+)
+def calc_tda_nto_b3lyp(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
+    """TDA (nstates=4) with Natural Transition Orbital decomposition at B3LYP."""
+    del spec
+    mf = _make_mf(mol, "b3lyp").run()
+    td = gdft.tdscf.TDA(mf, nstates=4).run()
+    e_ev = np.asarray(td.e, dtype=np.float64) * 27.211386245988
+    w1, c1 = td.get_nto(state=1)
+    w2, c2 = td.get_nto(state=2)
+    w1_arr = np.asarray(w1, dtype=np.float64)
+    w2_arr = np.asarray(w2, dtype=np.float64)
+    c1_arr = np.asarray(c1, dtype=np.float64)
+    c2_arr = np.asarray(c2, dtype=np.float64)
+    if not (np.all(np.isfinite(w1_arr)) and np.all(np.isfinite(c1_arr))):
+        raise AssertionError("non-finite NTO state 1")
+    if not (np.all(np.isfinite(w2_arr)) and np.all(np.isfinite(c2_arr))):
+        raise AssertionError("non-finite NTO state 2")
+    return {
+        "energy_ha": float(mf.e_tot),
+        "converged": bool(mf.converged and np.all(td.converged)),
+        "nstates": len(e_ev),
+        "exc_ev_0": float(e_ev[0]),
+        "nto_w1_max": float(np.max(w1_arr)),
+        "nto_w2_max": float(np.max(w2_arr)),
+    }
+
+
+@register_calc(
+    "tddft_nto_wb97xd",
+    category="td",
+    tags=("gen_stress", "chromophore", "chelate", "td"),
+    applies=lambda m: m.name in _CHELATE_NTO_WB97_MOLS,
+    default_timeout=600.0,
+    cost_rank=64,
+    pyscf_fn=_pyscf_td_nstates_oracle("wb97x-d", tda=False, nstates=3),
+)
+def calc_tddft_nto_wb97xd(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
+    """Full Casida TDDFT (nstates=3) with NTO analysis at wB97X-D."""
+    del spec
+    mf = _make_mf(mol, "wb97x-d").run()
+    td = gdft.tdscf.TDDFT(mf, nstates=3).run()
+    e_ev = np.asarray(td.e, dtype=np.float64) * 27.211386245988
+    w1, c1 = td.get_nto(state=1)
+    w1_arr = np.asarray(w1, dtype=np.float64)
+    c1_arr = np.asarray(c1, dtype=np.float64)
+    if not (np.all(np.isfinite(w1_arr)) and np.all(np.isfinite(c1_arr))):
+        raise AssertionError("non-finite NTO state 1")
+    return {
+        "energy_ha": float(mf.e_tot),
+        "converged": bool(mf.converged and np.all(td.converged)),
+        "nstates": len(e_ev),
+        "exc_ev_0": float(e_ev[0]),
+        "nto_w1_max": float(np.max(w1_arr)),
+    }
+
+
+@register_calc(
+    "rks_veff_cubegen_b3lyp",
+    category="scf",
+    tags=("gen_stress", "chromophore", "chelate"),
+    applies=lambda m: m.name in _CHELATE_CUBE_MOLS,
+    default_timeout=600.0,
+    cost_rank=45,
+    pyscf_fn=_pyscf_veff_loop_oracle("b3lyp"),
+)
+def calc_rks_veff_cubegen_b3lyp(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
+    """RKS get_veff/get_jk loop paired with in-memory ~250k cubegen density and frontier orbitals."""
+    del spec
+    res = _run_veff_loop(mol, "b3lyp")
+    mf = _make_mf(mol, "b3lyp").run()
+    dm = mf.make_rdm1()
+    nocc = int(np.sum(np.asarray(mf.mo_occ, dtype=np.float64) > 0.0))
+    mo_c = np.asarray(mf.mo_coeff, dtype=np.float64)
+    nx = ny = nz = 63
+    rho_cube = gdft.tools.cubegen.density(mol, None, dm, nx=nx, ny=ny, nz=nz)
+    homo_cube = gdft.tools.cubegen.orbital(
+        mol, None, mo_c[:, nocc - 1], nx=nx, ny=ny, nz=nz
+    )
+    lumo_cube = gdft.tools.cubegen.orbital(
+        mol, None, mo_c[:, nocc], nx=nx, ny=ny, nz=nz
+    )
+    if not (
+        np.all(np.isfinite(rho_cube))
+        and np.all(np.isfinite(homo_cube))
+        and np.all(np.isfinite(lumo_cube))
+    ):
+        raise AssertionError("non-finite cubegen grid output")
+    res["cube_npts"] = int(rho_cube.size)
+    res["rho_max"] = float(np.max(rho_cube))
+    res["homo_max"] = float(np.max(np.abs(homo_cube)))
+    res["lumo_max"] = float(np.max(np.abs(lumo_cube)))
+    return res
+
+
+@register_calc(
+    "lo_boys_b3lyp",
+    category="prop",
+    tags=("prop", "localization"),
+    applies=lambda m: (
+        m.spin == 0 and m.natm <= 16 and "pbc" not in m.tags and "ecp" not in m.tags
+    ),
+    cost_rank=32,
+    pyscf_fn=_pyscf_sp_oracle("b3lyp"),
+)
+def calc_lo_boys_b3lyp(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
+    """Foster-Boys orbital localization on occupied B3LYP orbitals."""
+    del spec
+    mf = _make_mf(mol, "b3lyp").run()
+    occ_c = np.asarray(mf.mo_coeff, dtype=np.float64)[:, np.asarray(mf.mo_occ) > 0]
+    lo = gdft.lo.Boys(mol, occ_c).run()
+    return {
+        "energy_ha": float(mf.e_tot),
+        "converged": bool(mf.converged and lo.converged),
+        "iters": int(lo.iters),
+        "nocc": int(occ_c.shape[1]),
+    }
+
+
+@register_calc(
+    "lo_pm_pbe0",
+    category="prop",
+    tags=("prop", "localization"),
+    applies=lambda m: m.name in ("h2", "ch4", "c2h4", "c6h6"),
+    cost_rank=33,
+    pyscf_fn=_pyscf_sp_oracle("pbe0"),
+)
+def calc_lo_pm_pbe0(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
+    """Pipek-Mezey orbital localization on occupied PBE0 orbitals."""
+    del spec
+    mf = _make_mf(mol, "pbe0").run()
+    occ_c = np.asarray(mf.mo_coeff, dtype=np.float64)[:, np.asarray(mf.mo_occ) > 0]
+    lo = gdft.lo.PM(mol, occ_c).run()
+    return {
+        "energy_ha": float(mf.e_tot),
+        "converged": bool(mf.converged and lo.converged),
+        "iters": int(lo.iters),
+        "nocc": int(occ_c.shape[1]),
+    }
+
+
+@register_calc(
+    "lo_er_b3lyp",
+    category="prop",
+    tags=("prop", "localization"),
+    applies=lambda m: m.name == "h2",
+    cost_rank=36,
+    pyscf_fn=_pyscf_sp_oracle("b3lyp"),
+)
+def calc_lo_er_b3lyp(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
+    """Edmiston-Ruedenberg orbital localization on occupied B3LYP orbitals."""
+    del spec
+    mf = _make_mf(mol, "b3lyp").run()
+    occ_c = np.asarray(mf.mo_coeff, dtype=np.float64)[:, np.asarray(mf.mo_occ) > 0]
+    lo = gdft.lo.ER(mol, occ_c).run()
+    return {
+        "energy_ha": float(mf.e_tot),
+        "converged": bool(mf.converged and lo.converged),
+        "iters": int(lo.iters),
+        "nocc": int(occ_c.shape[1]),
+    }
+
+
+@register_calc(
+    "symm_orb_pbe0",
+    category="prop",
+    tags=("prop", "symmetry"),
+    applies=lambda m: (
+        m.spin == 0 and m.natm <= 16 and "pbc" not in m.tags and "ecp" not in m.tags
+    ),
+    cost_rank=30,
+    pyscf_fn=_pyscf_sp_oracle("pbe0"),
+)
+def calc_symm_orb_pbe0(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
+    """Symmetry-adapted orbital labeling and symmetrization on PBE0 orbitals."""
+    del spec
+    mol_s = gdft.M(
+        atom=mol.atom,
+        basis=mol.basis,
+        charge=mol.charge,
+        spin=mol.spin,
+        symmetry=True,
+    )
+    mf = _make_mf(mol_s, "pbe0").run()
+    ovlp = mol_s.intor("int1e_ovlp")
+    blocks, irrep_names = gdft.symm.symm_orb(mol_s, s=ovlp)
+    mo_c = np.asarray(mf.mo_coeff, dtype=np.float64)
+    labels = gdft.symm.label_orb_symm(
+        mol_s, irrep_names, blocks, mo_c, s=ovlp, check=False
+    )
+    mo_sym = gdft.symm.symmetrize_orb(mol_s, mo_c, orbsym=labels, s=ovlp, check=False)
+    if not np.all(np.isfinite(mo_sym)):
+        raise AssertionError("non-finite symmetrized orbitals")
+    return {
+        "energy_ha": float(mf.e_tot),
+        "converged": bool(mf.converged),
+        "nirrep": len(irrep_names),
+        "norb_labeled": len(labels),
+    }
+
+
+@register_calc(
+    "ad_xc_param_grad",
+    category="ad",
+    tags=("ad",),
+    applies=lambda m: (
+        m.spin == 0 and m.natm <= 6 and "pbc" not in m.tags and "ecp" not in m.tags
+    ),
+    cost_rank=54,
+)
+def calc_ad_xc_param_grad(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
+    """Reverse-mode XC parameter gradient dE/d(alpha, hyb) via xc_param_grad."""
+    del spec
+    c_x = -0.75 * (3.0 / np.pi) ** (1.0 / 3.0)
+    p0 = np.array([0.8, 0.25], dtype=np.float64)
+
+    def _eval_raw(
+        rho: np.ndarray, sigma: Any, tau: Any, spin: int
+    ) -> tuple[np.ndarray, np.ndarray]:
+        del sigma, tau, spin
+        r = np.maximum(np.asarray(rho, dtype=np.float64), 1e-30)
+        r13 = np.power(r, 1.0 / 3.0)
+        return p0[0] * c_x * r13, p0[0] * (4.0 / 3.0) * c_x * r13
+
+    def _eval_eps_deps(
+        rho: np.ndarray, params: np.ndarray
+    ) -> tuple[np.ndarray, np.ndarray]:
+        r = np.maximum(np.asarray(rho, dtype=np.float64), 1e-30)
+        r13 = np.power(r, 1.0 / 3.0)
+        eps_val = float(params[0]) * c_x * r13
+        deps = np.zeros((r.size, 2), dtype=np.float64)
+        deps[:, 0] = c_x * r13
+        return eps_val, deps
+
+    mf = gdft.dft.RKS(mol)
+    mf.with_df = False
+    mf.grid_level = 5
+    mf.conv_tol = 1e-11
+    mf.define_xc_(_eval_raw, xctype="LDA", hyb=float(p0[1]), raw_sigma=True)
+    mf.kernel()
+    grad_p = gdft.ad.xc_param_grad(
+        mf, _eval_eps_deps, p0, xctype="LDA", hyb_param_index=1
+    )
+    if not np.all(np.isfinite(grad_p)):
+        raise AssertionError("non-finite xc_param_grad")
+    return {
+        "energy_ha": float(mf.e_tot),
+        "converged": bool(mf.converged),
+        "grad_alpha": float(grad_p[0]),
+        "grad_hyb": float(grad_p[1]),
+    }
+
+
+@register_calc(
+    "freq_pbe0",
+    category="hess",
+    applies=lambda m: m.natm >= 2,
+    cost_rank=53,
+    pyscf_fn=_pyscf_freq_oracle("pbe0"),
+)
+def calc_freq_pbe0(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
+    """Analytic harmonic frequencies at PBE0."""
+    del spec
+    mf = _make_mf(mol, "pbe0").run()
+    h = mf.Hessian()
+    h.kernel()
+    return _freq_metrics(h)
