@@ -66,14 +66,14 @@ def _tag_array(arr: np.ndarray, **tags: Any) -> _TaggedArray:
     return out
 
 
-def _finalize_fock_op(lib: Any, op_ptr: Any) -> None:
-    """Release an opaque C11 ``gdft_fock_op`` handle when its owning mean-field object is garbage-collected."""
+def _fock_op_free(lib: Any, op_ptr: Any) -> None:
+    """Release an opaque C11 ``gdft_fock_op`` handle."""
     if op_ptr and lib is not None:
         lib.gdft_fock_op_free(op_ptr)
 
 
 class _SCFBase:
-    """Shared mean-field interface for RHF/UHF/ROHF/RKS/UKS/ROKS (zero God class)."""
+    """Shared mean-field interface for RHF, UHF, ROHF, RKS, UKS, and ROKS."""
 
     _method_code: int = ffi.GDFT_METHOD_RHF
 
@@ -314,7 +314,7 @@ class _SCFBase:
             check_rc(rc)
         self._fock_op_ptr = op_ptr
         self._fock_op_key = key
-        self._fock_op_fin = weakref.finalize(self, _finalize_fock_op, lib, op_ptr)
+        self._fock_op_fin = weakref.finalize(self, _fock_op_free, lib, op_ptr)
         return op_ptr
 
     def _c_cfg(self) -> tuple[ffi.gdft_scf_cfg, list[Any]]:
