@@ -27,7 +27,7 @@ from ._bridge import (
 )
 from ._units import bohr_value as _bohr_value
 from ._units import is_pint_quantity as _is_pint_quantity
-from .errors import GDFTValidationError, check_rc
+from .errors import GDFTError, GDFTValidationError, check_rc
 
 
 def _parse_symbol(raw: str | int) -> tuple[int, int]:
@@ -505,6 +505,11 @@ class Mole:
         name = intor if intor is not None else intor_name
         if not name:
             raise GDFTValidationError("intor name must be provided", code=ffi.GDFT_ERR_PARAM, field="intor")
+        from ._intor import _parse_intor_name
+
+        base, cart_override = _parse_intor_name(name)
+        if base in ("int1e_ecp", "ecpscalar"):
+            return self._eval_ecp_mat(cart=cart_override, shls_slice=shls_slice, aosym=aosym, out=out)
         return eval_intor(
             self,
             name,
@@ -532,10 +537,115 @@ class Mole:
         self._ensure_built()
         return np.ascontiguousarray(self.intor("int1e_ovlp"), dtype=np.float64)
 
-    def get_hcore(self) -> np.ndarray:
-        """Return contiguous float64 core Hamiltonian T + V_nuc computed on demand by C11 kernels."""
+    def _atom_ncore(self) -> np.ndarray:
+        """Return per-atom ECP core electron counts ``(natm,)`` as ``int32`` (0 for ghost or all-electron atoms)."""
         self._ensure_built()
-        return np.ascontiguousarray(self.intor("int1e_kin") + self.intor("int1e_nuc"), dtype=np.float64)
+        natm = int(self.natm)
+        if natm == 0:
+            return np.zeros(0, dtype=np.int32)
+        real_z_arr = self._z[self._ghost == 0]
+        if self.ecp is None and (len(real_z_arr) == 0 or int(np.max(real_z_arr)) <= 10):
+            return np.zeros(natm, dtype=np.int32)
+        from ._intor import _init_c_job
+
+        job, fn_handle, lib, _keep = _init_c_job(self)
+        try:
+            basis_name = job.basis
+            ncore_by_z: dict[int, int] = {}
+            for i in range(int(job.nelem)):
+                eb = job.elems[i]
+                if eb.basis == basis_name:
+                    ncore_by_z[int(eb.z)] = int(eb.ecp.contents.ncore) if bool(eb.ecp) else 0
+            return np.array(
+                [0 if int(self._ghost[a]) else ncore_by_z.get(int(self._z[a]), 0) for a in range(natm)],
+                dtype=np.int32,
+            )
+        finally:
+            lib.gdft_func_close(fn_handle)
+
+    def _eval_ecp_mat(
+        self,
+        *,
+        cart: bool | None = None,
+        shls_slice: tuple[int, ...] | None = None,
+        aosym: str = "s1",
+        out: np.ndarray | None = None,
+    ) -> np.ndarray:
+        """Evaluate scalar ECP 1-electron AO matrix via compiled C11 ``gdft_ecp_add``."""
+        from ._intor import _GdftMol, _init_c_job, _pack_s2
+        from .scf import _resolve_nthreads
+
+        job, fn_handle, lib, _keep = _init_c_job(self, cart=cart)
+        if not getattr(lib, "_gdft_ecp_add_bound", False):
+            lib.gdft_mol_init.argtypes = [ctypes.c_void_p, ctypes.POINTER(ffi.gdft_job)]
+            lib.gdft_mol_init.restype = ctypes.c_int
+            lib.gdft_mol_free.argtypes = [ctypes.c_void_p]
+            lib.gdft_mol_free.restype = None
+            lib.gdft_ecp_add.argtypes = [
+                ctypes.c_void_p,
+                ctypes.c_void_p,
+                ctypes.c_int,
+                ctypes.POINTER(ctypes.c_double),
+                ctypes.c_double,
+            ]
+            lib.gdft_ecp_add.restype = ctypes.c_int
+            lib._gdft_ecp_add_bound = True
+        cm = _GdftMol()
+        rc = int(lib.gdft_mol_init(ctypes.byref(cm), ctypes.byref(job)))
+        if rc != 0:
+            lib.gdft_func_close(fn_handle)
+            raise GDFTError(f"gdft_mol_init failed (rc={rc})", code=ffi.GDFT_ERR_RUNTIME)
+        try:
+            nao = int(cm.nao)
+            mat = np.zeros((nao, nao), dtype=np.float64)
+            if int(cm.necp) > 0:
+                nthreads = _resolve_nthreads(0)
+                rc_ecp = int(
+                    lib.gdft_ecp_add(
+                        ctypes.byref(cm),
+                        job.bl,
+                        nthreads,
+                        mat.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+                        float(job.int_ecpacc),
+                    )
+                )
+                if rc_ecp != 0:
+                    raise GDFTError(f"gdft_ecp_add failed (rc={rc_ecp})", code=ffi.GDFT_ERR_RUNTIME)
+            res = mat
+            if shls_slice is not None:
+                if len(shls_slice) != 4:
+                    raise GDFTValidationError(
+                        "1-electron shls_slice must have 4 elements",
+                        code=ffi.GDFT_ERR_PARAM,
+                        field="shls_slice",
+                    )
+                nsh_tot = int(cm.nbas)
+                ao_offs = np.ctypeslib.as_array(cm.ao_offs, shape=(nsh_tot + 1,))
+                i0, i1, j0, j1 = (int(x) for x in shls_slice)
+                res = np.ascontiguousarray(
+                    res[int(ao_offs[i0]) : int(ao_offs[i1]), int(ao_offs[j0]) : int(ao_offs[j1])],
+                    dtype=np.float64,
+                )
+            sym = aosym.strip().lower()
+            if sym in ("s2", "s2ij"):
+                res = _pack_s2(res)
+            elif sym not in ("s1", "s2kl", "s4", "s8"):
+                raise GDFTValidationError(f"unsupported aosym '{aosym}'", code=ffi.GDFT_ERR_PARAM, field="aosym")
+            if out is not None:
+                out[...] = res
+                return out
+            return res
+        finally:
+            lib.gdft_mol_free(ctypes.byref(cm))
+            lib.gdft_func_close(fn_handle)
+
+    def get_hcore(self) -> np.ndarray:
+        """Return contiguous float64 core Hamiltonian T + V_nuc (+ V_ecp when ECPs are active)."""
+        self._ensure_built()
+        hcore = np.ascontiguousarray(self.intor("int1e_kin") + self.intor("int1e_nuc"), dtype=np.float64)
+        if self.ecp is not None or bool(np.any(self._atom_ncore() > 0)):
+            hcore = np.ascontiguousarray(hcore + self._eval_ecp_mat(), dtype=np.float64)
+        return hcore
 
     @property
     def S(self) -> np.ndarray:
@@ -933,14 +1043,15 @@ class Mole:
         raise GDFTValidationError(f"unknown coordinate unit '{unit}'", code=ffi.GDFT_ERR_PARAM, field="unit")
 
     def atom_charges(self) -> np.ndarray:
-        """Return effective nuclear charges ``(natm,)`` as ``int32`` (0 for ghost centers)."""
+        """Return effective nuclear charges ``(natm,)`` as ``int32`` (Z - ncore; 0 for ghost centers)."""
         self._ensure_built()
-        return np.where(self._ghost == 0, self._z, 0).astype(np.int32)
+        eff_z = self._z - self._atom_ncore()
+        return np.where(self._ghost == 0, eff_z, 0).astype(np.int32)
 
     def atom_charge(self, atm_id: int) -> int:
-        """Return the nuclear charge (atomic number) of atom ``atm_id``."""
+        """Return the effective nuclear charge (Z - ncore; 0 for ghost centers) of atom ``atm_id``."""
         self._ensure_built()
-        return int(self._z[atm_id])
+        return int(self.atom_charges()[atm_id])
 
     def atom_coord(self, atm_id: int, unit: str = "Bohr") -> np.ndarray:
         """Return the 3D coordinate vector of atom ``atm_id`` in ``unit`` (``"Bohr"`` default)."""

@@ -14,10 +14,10 @@ from ..dft import ROKS as _MolROKS
 from ..dft import UKS as _MolUKS
 from ..dft import Grids, NumInt, libxc, numint
 from .gto import Cell
-from .scf import KRKS, RKS, _infer_nk
+from .scf import KRKS, RKS, _infer_nk, _PBCStressMixin
 
 
-class UKS(_MolUKS):
+class UKS(_PBCStressMixin, _MolUKS):
     r""":math:`\Gamma`-point periodic UKS mirroring pyscf.pbc.dft.UKS."""
 
     def __init__(self, cell: Cell, xc: str = "pbe", kpt: Any = None, **kwargs: Any) -> None:
@@ -26,7 +26,7 @@ class UKS(_MolUKS):
         self.cell = cell
 
 
-class ROKS(_MolROKS):
+class ROKS(_PBCStressMixin, _MolROKS):
     r""":math:`\Gamma`-point periodic ROKS mirroring pyscf.pbc.dft.ROKS."""
 
     def __init__(self, cell: Cell, xc: str = "pbe", kpt: Any = None, **kwargs: Any) -> None:
@@ -35,7 +35,7 @@ class ROKS(_MolROKS):
         self.cell = cell
 
 
-class KUKS(_MolUKS):
+class KUKS(_PBCStressMixin, _MolUKS):
     """k-point sampled periodic UKS mirroring pyscf.pbc.dft.KUKS."""
 
     def __init__(self, cell: Cell, xc: str = "pbe", kpts: Any = None, **kwargs: Any) -> None:
@@ -45,7 +45,7 @@ class KUKS(_MolUKS):
         self.kpts = np.asarray(kpts, dtype=np.float64) if kpts is not None else np.zeros((1, 3), dtype=np.float64)
 
 
-class KROKS(_MolROKS):
+class KROKS(_PBCStressMixin, _MolROKS):
     """k-point sampled periodic ROKS mirroring pyscf.pbc.dft.KROKS."""
 
     def __init__(self, cell: Cell, xc: str = "pbe", kpts: Any = None, **kwargs: Any) -> None:

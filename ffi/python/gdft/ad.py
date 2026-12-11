@@ -6,7 +6,8 @@ All energies, nuclear forces, field derivatives, basis-parameter gradients, and 
 from __future__ import annotations
 
 import ctypes
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 from typing import Any
 
@@ -647,14 +648,33 @@ def _eval_vxc_matrix(
     )
 
 
-def _build_ks_fxc_op(mf: _SCFBase) -> tuple[Callable[[np.ndarray], np.ndarray], float]:
-    """Build directional CPKS XC kernel operator f_xc[dD] on the SCF grid."""
+@contextmanager
+def _build_ks_fxc_op(mf: _SCFBase) -> Iterator[tuple[Callable[[np.ndarray], np.ndarray], float]]:
+    """Build directional CPKS XC kernel operator f_xc[dD] on the SCF grid with deterministic C11 cleanup."""
     custom_cfg = getattr(mf, "_custom_xc", None)
     weights = np.asarray(mf.grid_weights, dtype=np.float64)
     coords = np.asarray(mf.grid_coords, dtype=np.float64)
     dm0 = np.asarray(mf.dm, dtype=np.float64)
 
+    def _make_fxc(vxc_fn: Callable[[np.ndarray], np.ndarray]) -> Callable[[np.ndarray], np.ndarray]:
+        def _fxc(d_dm: np.ndarray) -> np.ndarray:
+            nrm = float(np.linalg.norm(d_dm))
+            if nrm < 1e-16:
+                return np.zeros_like(d_dm)
+            h = 1e-6 / max(1.0, nrm)
+            return (vxc_fn(dm0 + h * d_dm) - vxc_fn(dm0 - h * d_dm)) / (2.0 * h)
+
+        return _fxc
+
     if custom_cfg is not None:
+        omega = float(getattr(custom_cfg, "omega", 0.0))
+        hyb_lr = float(getattr(custom_cfg, "hyb_lr", 0.0))
+        if abs(omega) > 0.0 or abs(hyb_lr) > 0.0:
+            raise GDFTValidationError(
+                f"CPKS response does not support range-separated hybrid custom XC (omega={omega:.6g}, hyb_lr={hyb_lr:.6g})",
+                code=ffi.GDFT_ERR_METHOD_COMPAT,
+                field="xc",
+            )
         lvl_name = {0: "LDA", 1: "GGA", 2: "MGGA"}[int(custom_cfg.level)]
         hyb_x = float(custom_cfg.hyb_x)
         ao = np.asarray(mf.mol.ao_values(coords, deriv=1 if custom_cfg.level >= 1 else 0), dtype=np.float64)
@@ -667,7 +687,7 @@ def _build_ks_fxc_op(mf: _SCFBase) -> tuple[Callable[[np.ndarray], np.ndarray], 
                 spin=spin_flag,
                 relativity=0,
                 deriv=1,
-                omega=float(custom_cfg.omega),
+                omega=omega,
                 verbose=None,
             )
             return out[0], out[1]
@@ -675,23 +695,34 @@ def _build_ks_fxc_op(mf: _SCFBase) -> tuple[Callable[[np.ndarray], np.ndarray], 
         def _vxc_fn(dm: np.ndarray) -> np.ndarray:
             _, vmat = _eval_vxc_matrix(ao, weights, dm, lvl_name, _eval_custom)
             return vmat
-    else:
-        import ctypes
 
-        saved_xc = mf.xc
-        xc_norm = str(mf.xc).strip().lower()
-        if xc_norm in ("lda,vwn", "lda", "svwn", "slater,vwn"):
-            mf.xc = "svwn"
-        try:
-            job, _inp, c_func, _keep = _c_job_mf(mf, nthreads=_resolve_nthreads(getattr(mf, "nthreads", 0)))
-        finally:
-            mf.xc = saved_xc
+        yield _make_fxc(_vxc_fn), hyb_x
+        return
+
+    saved_xc = mf.xc
+    xc_norm = str(mf.xc).strip().lower()
+    if xc_norm in ("lda,vwn", "lda", "svwn", "slater,vwn"):
+        mf.xc = "svwn"
+    try:
+        job, _inp, c_func, _keep = _c_job_mf(mf, nthreads=_resolve_nthreads(getattr(mf, "nthreads", 0)))
+    finally:
+        mf.xc = saved_xc
+    lib = require_lib_gdft()
+    try:
         fn_desc = job.func.contents
         hyb_x = float(fn_desc.hyb_x)
+        hyb_lr = float(fn_desc.hyb_lr)
+        omega = float(fn_desc.omega)
+        if abs(omega) > 0.0 or abs(hyb_lr) > 0.0:
+            raise GDFTValidationError(
+                f"CPKS response does not support range-separated hybrid functional '{mf.xc}' "
+                f"(omega={omega:.6g}, hyb_lr={hyb_lr:.6g})",
+                code=ffi.GDFT_ERR_METHOD_COMPAT,
+                field="xc",
+            )
         lvl_int = int(fn_desc.level)
         lvl_name = {0: "LDA", 1: "GGA", 2: "MGGA"}.get(lvl_int, "GGA")
         ao = np.asarray(mf.mol.ao_values(coords, deriv=1 if lvl_int >= 1 else 0), dtype=np.float64)
-        lib = require_lib_gdft()
         dp = ctypes.POINTER(ctypes.c_double)
 
         def _eval_c11(rho_in: Any) -> tuple[np.ndarray, Any]:
@@ -759,16 +790,9 @@ def _build_ks_fxc_op(mf: _SCFBase) -> tuple[Callable[[np.ndarray], np.ndarray], 
             _, vmat = _eval_vxc_matrix(ao, weights, dm, lvl_name, _eval_c11)
             return vmat
 
-        _vxc_fn._c_keep = (job, _inp, c_func, _keep)  # type: ignore[attr-defined]
-
-    def _fxc(d_dm: np.ndarray) -> np.ndarray:
-        nrm = float(np.linalg.norm(d_dm))
-        if nrm < 1e-16:
-            return np.zeros_like(d_dm)
-        h = 1e-6 / max(1.0, nrm)
-        return (_vxc_fn(dm0 + h * d_dm) - _vxc_fn(dm0 - h * d_dm)) / (2.0 * h)
-
-    return _fxc, hyb_x
+        yield _make_fxc(_vxc_fn), hyb_x
+    finally:
+        lib.gdft_func_close(c_func)
 
 
 def _cphf_hcore_adjoint(
@@ -786,104 +810,103 @@ def _cphf_hcore_adjoint(
             field="mf",
         )
     is_ks = isinstance(mf, dft._KSBase)
-    fxc_op: Callable[[np.ndarray], np.ndarray] | None = None
-    hyb_x = 1.0
-    if is_ks:
-        fxc_op, hyb_x = _build_ks_fxc_op(mf)
+    fxc_ctx = _build_ks_fxc_op(mf) if is_ks else nullcontext((None, 1.0))
+    with fxc_ctx as (fxc_op, hyb_x):
+        jk_fn = _jk_operator(mf)
+        nao = mf.mol.nao
+        is_uhf = mf.mo_coeff.ndim == 3
 
-    jk_fn = _jk_operator(mf)
-    nao = mf.mol.nao
-    is_uhf = mf.mo_coeff.ndim == 3
+        if not is_uhf:
+            g_mat = np.asarray(dL_dD, dtype=np.float64)
+            if g_mat.shape != (nao, nao):
+                raise GDFTValidationError(
+                    f"dL_dD must have shape ({nao}, {nao})", code=ffi.GDFT_ERR_GEOM, field="dL_dD"
+                )
+            g_sym = 0.5 * (g_mat + g_mat.T)
+            c_mo = np.asarray(mf.mo_coeff, dtype=np.float64)
+            e_mo = np.asarray(mf.mo_energy, dtype=np.float64)
+            occ_mask = np.asarray(mf.mo_occ, dtype=np.float64) > 0.5
+            c_o = c_mo[:, occ_mask]
+            c_v = c_mo[:, ~occ_mask]
+            nocc = c_o.shape[1]
+            nvir = c_v.shape[1]
+            if nocc == 0 or nvir == 0:
+                return np.zeros((nao, nao), dtype=np.float64)
 
-    if not is_uhf:
-        g_mat = np.asarray(dL_dD, dtype=np.float64)
-        if g_mat.shape != (nao, nao):
-            raise GDFTValidationError(f"dL_dD must have shape ({nao}, {nao})", code=ffi.GDFT_ERR_GEOM, field="dL_dD")
-        g_sym = 0.5 * (g_mat + g_mat.T)
-        c_mo = np.asarray(mf.mo_coeff, dtype=np.float64)
-        e_mo = np.asarray(mf.mo_energy, dtype=np.float64)
-        occ_mask = np.asarray(mf.mo_occ, dtype=np.float64) > 0.5
-        c_o = c_mo[:, occ_mask]
-        c_v = c_mo[:, ~occ_mask]
-        nocc = c_o.shape[1]
-        nvir = c_v.shape[1]
-        if nocc == 0 or nvir == 0:
-            return np.zeros((nao, nao), dtype=np.float64)
+            de = e_mo[~occ_mask][:, None] - e_mo[occ_mask][None, :]
+            rhs = (c_v.T @ g_sym @ c_o).reshape(-1)
+            m_inv = (1.0 / de).reshape(-1)
 
-        de = e_mo[~occ_mask][:, None] - e_mo[occ_mask][None, :]
-        rhs = (c_v.T @ g_sym @ c_o).reshape(-1)
-        m_inv = (1.0 / de).reshape(-1)
+            def _matvec_rhf(vec: np.ndarray) -> np.ndarray:
+                z = vec.reshape(nvir, nocc)
+                d_dm = 2.0 * (c_v @ z @ c_o.T + c_o @ z.T @ c_v.T)
+                vj, vk = jk_fn(d_dm)
+                df_ao = vj - 0.5 * hyb_x * vk
+                if fxc_op is not None:
+                    df_ao = df_ao + fxc_op(d_dm)
+                df_vo = c_v.T @ df_ao @ c_o
+                return (de * z + df_vo).reshape(-1)
 
-        def _matvec_rhf(vec: np.ndarray) -> np.ndarray:
-            z = vec.reshape(nvir, nocc)
-            d_dm = 2.0 * (c_v @ z @ c_o.T + c_o @ z.T @ c_v.T)
-            vj, vk = jk_fn(d_dm)
-            df_ao = vj - 0.5 * hyb_x * vk
-            if fxc_op is not None:
-                df_ao = df_ao + fxc_op(d_dm)
-            df_vo = c_v.T @ df_ao @ c_o
-            return (de * z + df_vo).reshape(-1)
+            sol = _pcg_solve(_matvec_rhf, rhs, m_inv, tol=tol, max_cycle=max_cycle)
+            z_mat = sol.reshape(nvir, nocc)
+            return -2.0 * (c_v @ z_mat @ c_o.T + c_o @ z_mat.T @ c_v.T)
 
-        sol = _pcg_solve(_matvec_rhf, rhs, m_inv, tol=tol, max_cycle=max_cycle)
-        z_mat = sol.reshape(nvir, nocc)
-        return -2.0 * (c_v @ z_mat @ c_o.T + c_o @ z_mat.T @ c_v.T)
+        # Unrestricted HF (coupled alpha/beta CPHF)
+        g_arr = np.asarray(dL_dD, dtype=np.float64)
+        if g_arr.shape == (nao, nao):
+            g_s = np.stack([0.5 * (g_arr + g_arr.T), 0.5 * (g_arr + g_arr.T)], axis=0)
+        elif g_arr.shape == (2, nao, nao):
+            g_s = 0.5 * (g_arr + np.swapaxes(g_arr, -1, -2))
+        else:
+            raise GDFTValidationError(
+                f"dL_dD must have shape ({nao}, {nao}) or (2, {nao}, {nao})",
+                code=ffi.GDFT_ERR_GEOM,
+                field="dL_dD",
+            )
 
-    # Unrestricted HF (coupled alpha/beta CPHF)
-    g_arr = np.asarray(dL_dD, dtype=np.float64)
-    if g_arr.shape == (nao, nao):
-        g_s = np.stack([0.5 * (g_arr + g_arr.T), 0.5 * (g_arr + g_arr.T)], axis=0)
-    elif g_arr.shape == (2, nao, nao):
-        g_s = 0.5 * (g_arr + np.swapaxes(g_arr, -1, -2))
-    else:
-        raise GDFTValidationError(
-            f"dL_dD must have shape ({nao}, {nao}) or (2, {nao}, {nao})",
-            code=ffi.GDFT_ERR_GEOM,
-            field="dL_dD",
-        )
-
-    c_o_l, c_v_l, de_l, rhs_l, minv_l, shapes = [], [], [], [], [], []
-    for s in range(2):
-        c_mo = np.asarray(mf.mo_coeff[s], dtype=np.float64)
-        e_mo = np.asarray(mf.mo_energy[s], dtype=np.float64)
-        occ_mask = np.asarray(mf.mo_occ[s], dtype=np.float64) > 0.5
-        c_o = c_mo[:, occ_mask]
-        c_v = c_mo[:, ~occ_mask]
-        nocc, nvir = c_o.shape[1], c_v.shape[1]
-        de = e_mo[~occ_mask][:, None] - e_mo[occ_mask][None, :]
-        c_o_l.append(c_o)
-        c_v_l.append(c_v)
-        de_l.append(de)
-        shapes.append((nvir, nocc))
-        rhs_l.append((c_v.T @ g_s[s] @ c_o).reshape(-1))
-        minv_l.append((1.0 / de).reshape(-1) if de.size else np.zeros(0, dtype=np.float64))
-
-    n0 = rhs_l[0].size
-    rhs_all = np.concatenate(rhs_l)
-    if rhs_all.size == 0:
-        return np.zeros((nao, nao), dtype=np.float64)
-    minv_all = np.concatenate(minv_l)
-
-    def _matvec_uhf(vec: np.ndarray) -> np.ndarray:
-        zs = [vec[:n0].reshape(shapes[0]), vec[n0:].reshape(shapes[1])]
-        d_dms = [c_v_l[s] @ zs[s] @ c_o_l[s].T + c_o_l[s] @ zs[s].T @ c_v_l[s].T for s in range(2)]
-        d_stack = np.stack(d_dms, axis=0)
-        vj, vk = jk_fn(d_stack)
-        vj_tot = vj[0] + vj[1]
-        df_xc = fxc_op(d_stack) if fxc_op is not None else None
-        out_l = []
+        c_o_l, c_v_l, de_l, rhs_l, minv_l, shapes = [], [], [], [], [], []
         for s in range(2):
-            df_ao = vj_tot - hyb_x * vk[s]
-            if df_xc is not None:
-                df_ao = df_ao + df_xc[s]
-            out_l.append((de_l[s] * zs[s] + c_v_l[s].T @ df_ao @ c_o_l[s]).reshape(-1))
-        return np.concatenate(out_l)
+            c_mo = np.asarray(mf.mo_coeff[s], dtype=np.float64)
+            e_mo = np.asarray(mf.mo_energy[s], dtype=np.float64)
+            occ_mask = np.asarray(mf.mo_occ[s], dtype=np.float64) > 0.5
+            c_o = c_mo[:, occ_mask]
+            c_v = c_mo[:, ~occ_mask]
+            nocc, nvir = c_o.shape[1], c_v.shape[1]
+            de = e_mo[~occ_mask][:, None] - e_mo[occ_mask][None, :]
+            c_o_l.append(c_o)
+            c_v_l.append(c_v)
+            de_l.append(de)
+            shapes.append((nvir, nocc))
+            rhs_l.append((c_v.T @ g_s[s] @ c_o).reshape(-1))
+            minv_l.append((1.0 / de).reshape(-1) if de.size else np.zeros(0, dtype=np.float64))
 
-    sol = _pcg_solve(_matvec_uhf, rhs_all, minv_all, tol=tol, max_cycle=max_cycle)
-    zs = [sol[:n0].reshape(shapes[0]), sol[n0:].reshape(shapes[1])]
-    resp = np.zeros((nao, nao), dtype=np.float64)
-    for s in range(2):
-        resp -= c_v_l[s] @ zs[s] @ c_o_l[s].T + c_o_l[s] @ zs[s].T @ c_v_l[s].T
-    return resp
+        n0 = rhs_l[0].size
+        rhs_all = np.concatenate(rhs_l)
+        if rhs_all.size == 0:
+            return np.zeros((nao, nao), dtype=np.float64)
+        minv_all = np.concatenate(minv_l)
+
+        def _matvec_uhf(vec: np.ndarray) -> np.ndarray:
+            zs = [vec[:n0].reshape(shapes[0]), vec[n0:].reshape(shapes[1])]
+            d_dms = [c_v_l[s] @ zs[s] @ c_o_l[s].T + c_o_l[s] @ zs[s].T @ c_v_l[s].T for s in range(2)]
+            d_stack = np.stack(d_dms, axis=0)
+            vj, vk = jk_fn(d_stack)
+            vj_tot = vj[0] + vj[1]
+            df_xc = fxc_op(d_stack) if fxc_op is not None else None
+            out_l = []
+            for s in range(2):
+                df_ao = vj_tot - hyb_x * vk[s]
+                if df_xc is not None:
+                    df_ao = df_ao + df_xc[s]
+                out_l.append((de_l[s] * zs[s] + c_v_l[s].T @ df_ao @ c_o_l[s]).reshape(-1))
+            return np.concatenate(out_l)
+
+        sol = _pcg_solve(_matvec_uhf, rhs_all, minv_all, tol=tol, max_cycle=max_cycle)
+        zs = [sol[:n0].reshape(shapes[0]), sol[n0:].reshape(shapes[1])]
+        resp = np.zeros((nao, nao), dtype=np.float64)
+        for s in range(2):
+            resp -= c_v_l[s] @ zs[s] @ c_o_l[s].T + c_o_l[s] @ zs[s].T @ c_v_l[s].T
+        return resp
 
 
 def _pcg_solve(
