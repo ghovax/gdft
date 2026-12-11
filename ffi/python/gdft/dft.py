@@ -1086,7 +1086,7 @@ def _run_xc_cb_job(mf: _SCFBase, *, work: int = ffi.GDFT_SP) -> tuple[ffi.gdft_r
 
     err_box: list[BaseException | None] = [None]
     cb = _make_xc_cb(cfg, err_box)
-    kind_arr = (ctypes.c_int64 * 1)(ffi.GDFT_XC_CUSTOM)
+    kind_arr = (ctypes.c_int64 * 1)(ffi.GDFT_XC_CB)
     wt_arr = (ctypes.c_double * 1)(1.0)
     hdl_arr = (ctypes.c_void_p * 1)(None)
     fn_arr = (ctypes.c_void_p * 1)(ctypes.cast(cb, ctypes.c_void_p).value)

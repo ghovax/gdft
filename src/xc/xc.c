@@ -2265,7 +2265,7 @@ static void eval_xcfun(const gdft_xcfun *xc, const const_t *k, int64_t nspin, in
         case GDFT_XC_PBE_C:
             pbe_c(k, nspin, np, w, rho, sigma, exc, vr, vs);
             continue;
-        case GDFT_XC_CUSTOM:
+        case GDFT_XC_CB:
             ((xc_cb_fn)xc->fn[c])(np, nspin, rho, sigma, tau, exc, vr, vs, vt);
             continue;
         case GDFT_XC_B3LYP:

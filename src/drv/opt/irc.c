@@ -225,6 +225,55 @@ static void hpc_dwi_correct(const dwi_ctx_t *ctx, double ds, double *q_corr) {
     gdft_arena_free(am);
 }
 
+static int irc_ts_mode(const gdft_job *job, int natm, int dof, const double *sqrt_m, const double *rigid, int64_t rank,
+    gdft_irc_trace trace, void *ctx, gdft_scf_state *scf_st, gdft_prop *prop, double *grad, double *hess, double *h_ts,
+    double *dipd, double *evals, double *ts_vec, gdft_res *res) {
+    gdft_freq freq_buf = { .hess = hess, .dipd = dipd };
+    gdft_res one = { .grad = grad, .freq = &freq_buf, .prop = prop };
+    int status = gdft_job_run(job, GDFT_FREQ, scf_st, &one);
+    if (!status && one.scf_unconv)
+        status = -1;
+    if (status)
+        return status;
+    res->energy = one.energy, res->s2 = one.s2, res->s2a = one.s2a;
+    res->nmo = one.nmo, res->s_kept = one.s_kept, res->s_dropped = one.s_dropped;
+    res->grad_max = one.grad_max, res->iters += one.iters;
+    if (trace) {
+        const gdft_irc_pt pt = { 0, 0, 1, one.energy, 0.0, one.grad_max, job->xyz };
+        trace(ctx, &pt);
+    }
+    for (int i = 0; i < dof; i++)
+        for (int j = 0; j < dof; j++)
+            hess[i * dof + j] /= sqrt_m[i] * sqrt_m[j];
+    if (rank > 0) {
+        const gdft_mark rm = gdft_arena_mark();
+        double *ht = gdft_take((size_t)(rank * dof) * sizeof(double));
+        if (ht) {
+            job->bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, rank, dof, dof, 1.0, rigid, dof, hess, dof, 0.0, ht, dof);
+            job->bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, dof, dof, rank, -1.0, rigid, dof, ht, dof, 1.0, hess, dof);
+            job->bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, dof, rank, dof, 1.0, hess, dof, rigid, dof, 0.0, ht, rank);
+            job->bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, dof, dof, rank, -1.0, ht, rank, rigid, dof, 1.0, hess, dof);
+        }
+        gdft_arena_free(rm);
+    }
+    gdft_symz(dof, hess, 0.5, 1.0, 0, hess, 1);
+    memcpy(h_ts, hess, (size_t)(dof * dof) * sizeof(double));
+    if (gdft_eigh(job->bl, dof, hess, evals))
+        return -1;
+    for (int k = 0; k < dof; k++) {
+        for (int i = 0; i < dof; i++)
+            ts_vec[i] = hess[(size_t)k * (size_t)dof + (size_t)i];
+        proj_mw(natm, rigid, rank, ts_vec);
+        const double nrm = vec_norm(ts_vec, dof);
+        if (nrm > 1e-6) {
+            for (int i = 0; i < dof; i++)
+                ts_vec[i] /= nrm;
+            return 0;
+        }
+    }
+    return -1;
+}
+
 int gdft_irc_run(const gdft_job *job, int dir, int maxpoints, double stepsize, gdft_irc_trace trace, void *ctx,
     double *xyz_out, gdft_res *res) {
     const gdft_mark _am = gdft_arena_mark();
@@ -272,55 +321,8 @@ int gdft_irc_run(const gdft_job *job, int dir, int maxpoints, double stepsize, g
     gdft_rigid_modes(job->bl, natm, masses, xyz_f, 1e-6, rigid, &rank);
 
     gdft_scf_state scf_st = { 0 };
-    gdft_freq freq_buf = { .hess = hess, .dipd = dipd };
-    gdft_res one = { .grad = grad, .freq = &freq_buf, .prop = prop };
-    int status = gdft_job_run(job, GDFT_FREQ, &scf_st, &one);
-    if (!status && one.scf_unconv)
-        status = -1;
-    if (!status) {
-        res->energy = one.energy, res->s2 = one.s2, res->s2a = one.s2a;
-        res->nmo = one.nmo, res->s_kept = one.s_kept, res->s_dropped = one.s_dropped;
-        res->grad_max = one.grad_max, res->iters += one.iters;
-        if (trace) {
-            const gdft_irc_pt pt = { 0, 0, 1, one.energy, 0.0, one.grad_max, job->xyz };
-            trace(ctx, &pt);
-        }
-        /* Mass-weight Hessian and project rigid modes */
-        for (int i = 0; i < dof; i++)
-            for (int j = 0; j < dof; j++)
-                hess[i * dof + j] /= sqrt_m[i] * sqrt_m[j];
-        if (rank > 0) {
-            const gdft_mark rm = gdft_arena_mark();
-            double *ht = gdft_take((size_t)(rank * dof) * sizeof(double));
-            if (ht) {
-                job->bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, rank, dof, dof, 1.0, rigid, dof, hess, dof, 0.0, ht, dof);
-                job->bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, dof, dof, rank, -1.0, rigid, dof, ht, dof, 1.0, hess, dof);
-                job->bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, dof, rank, dof, 1.0, hess, dof, rigid, dof, 0.0, ht, rank);
-                job->bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, dof, dof, rank, -1.0, ht, rank, rigid, dof, 1.0, hess, dof);
-            }
-            gdft_arena_free(rm);
-        }
-        gdft_symz(dof, hess, 0.5, 1.0, 0, hess, 1);
-        memcpy(h_ts, hess, (size_t)(dof * dof) * sizeof(double));
-        if (gdft_eigh(job->bl, dof, hess, evals))
-            status = -1;
-        else {
-            int found = 0;
-            for (int k = 0; k < dof && !found; k++) {
-                for (int i = 0; i < dof; i++)
-                    ts_vec[i] = hess[(size_t)k * (size_t)dof + (size_t)i];
-                proj_mw(natm, rigid, rank, ts_vec);
-                const double nrm = vec_norm(ts_vec, dof);
-                if (nrm > 1e-6) {
-                    for (int i = 0; i < dof; i++)
-                        ts_vec[i] /= nrm;
-                    found = 1;
-                }
-            }
-            if (!found)
-                status = -1;
-        }
-    }
+    int status = irc_ts_mode(job, natm, dof, sqrt_m, rigid, rank, trace, ctx, &scf_st, prop,
+        grad, hess, h_ts, dipd, evals, ts_vec, res);
 
     double *d_ts = NULL, *d_prev = NULL;
     if (!status && scf_st.dm && scf_st.size > 0) {

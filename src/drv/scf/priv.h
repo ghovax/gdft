@@ -19,7 +19,6 @@ typedef struct {
 
 void scf_diis_init(scf_diis_t *st, int cap, int64_t nf, int64_t ne, double *slab);
 void scf_diis_reset(scf_diis_t *st);
-void scf_diis_trim(scf_diis_t *st, int keep);
 void scf_diis_push(scf_diis_t *st, const double *F, const double *E, const double *D, double etot);
 int scf_diis_pulay(const scf_diis_t *st, double *F_out);
 void scf_diis_adiis(const scf_diis_t *st, double *F_out);

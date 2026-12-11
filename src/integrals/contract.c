@@ -345,14 +345,13 @@ static void df_coul_pk_one(const gdft_df_pk *restrict pk, const double *restrict
             if (loc && fabs(g) > _DF_PROJ_SKIP_TOL)
                 axpy1_simd(loc, nsig, g, bp);
         }
-        if (coul) {
+        const int64_t nsig_c = coul ? nsig : 0;
 #pragma omp for schedule(static)
-            for (int64_t s = 0; s < nsig; s++) {
-                double sum = parts[s];
-                for (int64_t t = 1; t < nth; t++)
-                    sum += parts[t * sig_pad + s];
-                parts[s] = sum;
-            }
+        for (int64_t s = 0; s < nsig_c; s++) {
+            double sum = parts[s];
+            for (int64_t t = 1; t < nth; t++)
+                sum += parts[t * sig_pad + s];
+            parts[s] = sum;
         }
     }
     if (coul) {
@@ -474,29 +473,28 @@ static void df_coul_full_one(const double *restrict stor, int64_t nfit, int64_t 
                 }
             }
         }
-        if (coul && parts) {
+        const int64_t n_coul = (coul && parts) ? n : 0;
 #pragma omp for schedule(static)
-            for (int64_t i = 0; i < n; i++) {
-                const size_t base = (size_t)(i * (i + 1) / 2);
-                double *restrict cr = coul + i * n;
-                memcpy(cr, parts + base, (size_t)(i + 1) * sizeof(double));
-                for (int64_t t = 1; t < nth; t++)
-                    axpy1_simd(cr, i + 1, 1.0, parts + t * tri_pad + base);
-            }
-            enum { MIRROR_TILE = 32 };
-            const int64_t ntb = (n + MIRROR_TILE - 1) / MIRROR_TILE;
+        for (int64_t i = 0; i < n_coul; i++) {
+            const size_t base = (size_t)(i * (i + 1) / 2);
+            double *restrict cr = coul + i * n;
+            memcpy(cr, parts + base, (size_t)(i + 1) * sizeof(double));
+            for (int64_t t = 1; t < nth; t++)
+                axpy1_simd(cr, i + 1, 1.0, parts + t * tri_pad + base);
+        }
+        enum { MIRROR_TILE = 32 };
+        const int64_t ntb = (coul && parts) ? (n + MIRROR_TILE - 1) / MIRROR_TILE : 0;
 #pragma omp for schedule(guided) nowait
-            for (int64_t bi = 0; bi < ntb; bi++) {
-                const int64_t i0 = bi * MIRROR_TILE;
-                const int64_t i1 = i0 + MIRROR_TILE < n ? i0 + MIRROR_TILE : n;
-                for (int64_t j0 = 0; j0 <= i0; j0 += MIRROR_TILE) {
-                    const int64_t j1 = j0 + MIRROR_TILE < n ? j0 + MIRROR_TILE : n;
-                    for (int64_t i = i0; i < i1; i++) {
-                        const int64_t jlim = j1 < i ? j1 : i;
-                        const double *restrict src = coul + i * n;
-                        for (int64_t j = j0; j < jlim; j++)
-                            coul[j * n + i] = src[j];
-                    }
+        for (int64_t bi = 0; bi < ntb; bi++) {
+            const int64_t i0 = bi * MIRROR_TILE;
+            const int64_t i1 = i0 + MIRROR_TILE < n ? i0 + MIRROR_TILE : n;
+            for (int64_t j0 = 0; j0 <= i0; j0 += MIRROR_TILE) {
+                const int64_t j1 = j0 + MIRROR_TILE < n ? j0 + MIRROR_TILE : n;
+                for (int64_t i = i0; i < i1; i++) {
+                    const int64_t jlim = j1 < i ? j1 : i;
+                    const double *restrict src = coul + i * n;
+                    for (int64_t j = j0; j < jlim; j++)
+                        coul[j * n + i] = src[j];
                 }
             }
         }
@@ -1222,11 +1220,10 @@ int gdft_df_tk_store(const gdft_blas *restrict blas, const gdft_df_store *store,
             if (loc_fail)
                 continue;
             const int64_t size = nfit - start < blk ? nfit - start : blk, cols = size * k;
-            const double *fsrc = facs + start * nn;
+            const double *fsrc = is_pk ? bfull : (facs + start * nn);
             if (is_pk) {
                 for (int64_t p = 0; p < size; p++)
                     gdft_df_pk_unpack_nz(store, start + p, bfull + p * nn);
-                fsrc = bfull;
             }
             blk_half(blas, fsrc, size, n, left, k, flat, shr);
             if (r_pack) {
@@ -1423,13 +1420,11 @@ int gdft_df_gwts_store(const gdft_blas *restrict blas, const gdft_df_store *stor
 #pragma omp parallel num_threads(nthreads)
         {
             GDFT_SPAN_WORK("ints");
-            if (is_pk) {
 #pragma omp for schedule(static) nowait
-                for (int64_t k = 0; k < nfit; k++)
+            for (int64_t k = 0; k < nfit; k++) {
+                if (is_pk) {
                     g[k] = dot1_simd(pk->data + k * pk->nsig, d_sig, pk->nsig);
-            } else {
-#pragma omp for schedule(static) nowait
-                for (int64_t k = 0; k < nfit; k++) {
+                } else {
                     const double *restrict b = facs + k * nn;
                     double tot = 0.0;
                     for (int64_t i = 0; i < n; i++) {
@@ -1457,13 +1452,11 @@ int gdft_df_gwts_store(const gdft_blas *restrict blas, const gdft_df_store *stor
 #pragma omp parallel num_threads(nthreads)
         {
             GDFT_SPAN_WORK("ints");
-            if (is_pk) {
 #pragma omp for schedule(static)
-                for (int64_t k = 0; k < nfit; k++)
+            for (int64_t k = 0; k < nfit; k++) {
+                if (is_pk) {
                     g[k] = dot1_simd(pk->data + k * pk->nsig, d_sig, pk->nsig);
-            } else {
-#pragma omp for schedule(static)
-                for (int64_t k = 0; k < nfit; k++) {
+                } else {
                     const double *restrict b = facs + k * nn;
                     double tot = 0.0;
                     for (int64_t i = 0; i < n; i++) {
@@ -1560,15 +1553,15 @@ int gdft_df_half_mat(const void *vblas, const gdft_df_store *store, int64_t nfit
         {
             const gdft_mark tm = gdft_arena_mark();
             double *bfull = gdft_take_zeros((size_t)(n * n) * sizeof(double));
-            if (!bfull) {
+            if (!bfull)
                 atomic_store_explicit(&err, 1, memory_order_relaxed);
-            } else {
 #pragma omp for schedule(static)
-                for (int64_t p = 0; p < nfit; p++) {
-                    gdft_df_pk_unpack_nz(store, p, bfull);
-                    blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, ncol, n, 1.0, bfull, n, mat, ncol, 0.0,
-                        out + p * n * ncol, ncol);
-                }
+            for (int64_t p = 0; p < nfit; p++) {
+                if (!bfull)
+                    continue;
+                gdft_df_pk_unpack_nz(store, p, bfull);
+                blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, ncol, n, 1.0, bfull, n, mat, ncol, 0.0,
+                    out + p * n * ncol, ncol);
             }
             gdft_arena_free(tm);
         }

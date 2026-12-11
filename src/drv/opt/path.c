@@ -26,7 +26,7 @@ static double path_norm(const double *a, int n) {
     return sqrt(path_dot(a, a, n));
 }
 
-/* Evaluate energy & gradient for a batch of M geometries concurrently via OpenMP teams or custom PES callback. */
+/* Evaluate energy & gradient for a batch of M geometries concurrently via OpenMP teams or caller PES callback. */
 static int path_eval_batch(const gdft_job *job, const gdft_path_cfg *cfg, int n_img, const int *active,
     const double *xyz_all, double *e_all, double *g_all) {
     const gdft_mark _am = gdft_arena_mark();

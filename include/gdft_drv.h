@@ -89,7 +89,7 @@ enum {
     GDFT_XC_PW92,
     GDFT_XC_PBE_X,
     GDFT_XC_PBE_C,
-    GDFT_XC_CUSTOM,
+    GDFT_XC_CB,
     GDFT_XC_B3LYP
 };
 
@@ -391,7 +391,7 @@ typedef struct {
     double scf_floor_err_fac; /**< DFT grid-floor gradient-error multiplier on scf_err (default 10.0). */
     int grid_coarse_rad_h; /**< Coarse two-grid radial shell count for H/He atoms (default 32). */
     int grid_coarse_rad_x; /**< Coarse two-grid radial shell count for heavy atoms (default 32). */
-    int grid_coarse_nang; /**< Coarse two-grid Lebedev angular order: 50, 74, 110, 194, 302, or 590 (default 110). */
+    int grid_coarse_nang; /**< Coarse two-grid Lebedev angular order: 50, 74, 110, 194, 302, or 590 (default 74). */
     int grid_coarse_unpruned; /**< Coarse two-grid pruning mode: 0 Bragg-Slater pruned, nonzero unpruned (default 0). */
     double stream_qqr_ext_fac; /**< Streaming Direct-RI-J Gaussian extent multiplier for QQR bounds (default 2.0). */
     double stream_dtol_fac; /**< Streaming Direct-RI-J density-screened QQR threshold factor relative to dfit_tol (default 1e-1). */

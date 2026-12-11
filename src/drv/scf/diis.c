@@ -24,38 +24,6 @@ void scf_diis_reset(scf_diis_t *st) {
     st->cnt = 0;
 }
 
-void scf_diis_trim(scf_diis_t *st, int keep) {
-    if (keep <= 0) {
-        st->cnt = 0;
-        return;
-    }
-    if (st->cnt <= keep)
-        return;
-    const int drop = st->cnt - keep;
-    double *tf[SCF_DIIS_MAX], *te[SCF_DIIS_MAX], *td[SCF_DIIS_MAX];
-    for (int i = 0; i < drop; i++) {
-        tf[i] = st->f[i];
-        te[i] = st->e[i];
-        td[i] = st->d[i];
-    }
-    for (int i = 0; i < keep; i++) {
-        st->f[i] = st->f[i + drop];
-        st->e[i] = st->e[i + drop];
-        st->d[i] = st->d[i + drop];
-        st->etot[i] = st->etot[i + drop];
-        for (int j = 0; j < keep; j++) {
-            st->gram[i][j] = st->gram[i + drop][j + drop];
-            st->dfmat[i][j] = st->dfmat[i + drop][j + drop];
-        }
-    }
-    for (int i = 0; i < drop; i++) {
-        st->f[keep + i] = tf[i];
-        st->e[keep + i] = te[i];
-        st->d[keep + i] = td[i];
-    }
-    st->cnt = keep;
-}
-
 static double vec_dot(const double *restrict a, const double *restrict b, int64_t n) {
     double s = 0.0;
 #pragma omp simd reduction(+ : s)

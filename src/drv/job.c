@@ -55,7 +55,7 @@ void gdft_job_init(gdft_job *job) {
     job->scf_floor_err_fac = 10.0;
     job->grid_coarse_rad_h = 32;
     job->grid_coarse_rad_x = 32;
-    job->grid_coarse_nang = 110;
+    job->grid_coarse_nang = 74;
     job->grid_coarse_unpruned = 0;
     job->opt_conv = 1.0;
     job->pbc_nk = 1;

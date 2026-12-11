@@ -150,7 +150,7 @@ int main(void) {
     void *const nulls[1] = { NULL };
     const double rho[2] = { 0.1, 0.5 };
     const double sigma[2] = { 0.02, 0.1 };
-    double exc[2] = { 0 }, vr[2] = { 0 }, vs[2] = { 0 };
+    double exc[2] = { 0 }, vr[2] = { 0 };
 
     /* Slater exact check: exc = -3/4 * (3/pi)^(1/3) * rho^(1/3), vr = 4/3 * exc */
     gdft_xcfun slater = { 1, &kinds[0], fwt, nulls, nulls };
@@ -202,7 +202,7 @@ int main(void) {
 
     gdft_blas bl = test_blas();
 
-    /* Unrestricted gdft_xc_eval (nspin=2) for Slater, PW92, PBE_X, PBE_C + custom/LDA/GGA/MGGA */
+    /* Unrestricted gdft_xc_eval (nspin=2) for Slater, PW92, PBE_X, PBE_C + callback/LDA/GGA/MGGA */
     const double rho2[6] = { 0.2, 0.1, 0.5, 0.3, 0.05, 0.05 };
     const double sig2[9] = { 0.02, 0.01, 0.01, 0.05, 0.02, 0.03, 0.005, 0.002, 0.005 };
     const double tau2[6] = { 0.1, 0.05, 0.2, 0.1, 0.02, 0.02 };
@@ -253,7 +253,7 @@ int main(void) {
     const double b_tc[10] = { 1, 1, 1, 1, 1, 1, 1, 1, 1, 1 };
     const int64_t b_tm[10] = { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9 }, b_tnr[10] = { 0, 1, 1, 1, 2, 2, 2, 2, 2, 2 };
     gdft_xcbas basis = { b_ctrs, b_atoms, b_mom, b_p0, b_np, b_c0, b_nc, b_exp, b_coeff, b_mexp, b_fn0, b_nfn,
-        b_nmono, b_mpow, b_ro, b_t0, b_tc, b_tm, b_tnr, 2, 2, 10, 30.0 };
+        b_nmono, b_mpow, b_ro, b_t0, b_tc, b_tm, b_tnr, 2, 2, 10, 30.0, 0 };
 
     const int64_t g_blks[3] = { 0, 2, 4 };
     const double g_pts[12] = { 0.0, 0.0, 0.0, 1.0, 0.5, -0.5, 2.0, 0.0, 0.0, 0.5, -0.5, 0.5 };

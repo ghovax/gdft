@@ -2052,7 +2052,7 @@ int mp2_hess_contract(mp2_hess_ctx *restrict ctx, double wt, double *hess, doubl
         GDFT_MP2_PROBE("weights", ctx);
     for (int pass = 0; pass < (dual_aux ? 2 : 1) && !status; pass++) {
         const int do_ri = (!dual_aux || pass == 0), do_jk = (!dual_aux || pass == 1);
-        const int do_fin = (!dual_aux || pass == 1);
+        const int do_store = (!dual_aux || pass == 1);
         const gdft_dfit *dp = do_ri ? ctx->df_ri : ctx->df_jk;
         const double *v2_p = do_ri ? ctx->v2_d : ctx->v2_d_jk;
         const int64_t *aa_p = do_ri ? ctx->aux_atm : ctx->aux_atm_jk;
@@ -2158,7 +2158,7 @@ int mp2_hess_contract(mp2_hess_ctx *restrict ctx, double wt, double *hess, doubl
             }
             if (!status) {
                 gdft_trc_flush();
-                status = mp2_hess_df_2c_resp(ctx, dp, v2_p, aa_p, do_ri, do_jk, do_fin, c_out, wt, hess, dipd);
+                status = mp2_hess_df_2c_resp(ctx, dp, v2_p, aa_p, do_ri, do_jk, do_store, c_out, wt, hess, dipd);
                 gdft_trc_flush();
             }
         }
