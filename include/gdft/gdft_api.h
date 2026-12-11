@@ -564,7 +564,7 @@ typedef struct {
     double fmax_tol;   /* max force convergence tolerance in Ha/bohr (default 1e-3) */
     double max_step;   /* max per-image Cartesian step norm in bohr (default 0.2) */
     int nthreads;      /* total OpenMP threads for concurrent image evaluation */
-    gdft_pes_cb pes;   /* optional custom energy+gradient callback; NULL uses gdft_job_run */
+    gdft_pes_cb pes;   /* optional user energy+gradient callback; NULL uses gdft_job_run */
     void *pes_ctx;
 } gdft_path_cfg;
 
@@ -627,7 +627,7 @@ typedef struct {
     double tau_cent;   /* centroid PILE thermostat time constant in fs (0 = NVE centroid, >0 = PILE-G) */
     uint64_t rng_seed; /* PRNG seed for PILE Langevin thermostat */
     int nthreads;      /* total threads for concurrent bead force evaluation */
-    gdft_pes_cb pes;   /* optional custom PES callback; NULL uses gdft_job_run */
+    gdft_pes_cb pes;   /* optional user PES callback; NULL uses gdft_job_run */
     void *pes_ctx;
 } gdft_rpmd_cfg;
 

@@ -174,8 +174,8 @@ def test_concurrent_threadpool_methods() -> None:
         assert key not in os.environ
 
 
-def test_fork_reset_custom_xc_cb() -> None:
-    """Verify fork-reset hook and serialized Python CFUNCTYPE custom XC callback."""
+def test_fork_reset_xc_cb() -> None:
+    """Verify fork-reset hook and serialized Python CFUNCTYPE XC callback."""
     lib = require_lib_gdft()
     lib.gdft_runtime_after_fork()
 

@@ -749,7 +749,7 @@ class _KSBase(_SCFBase):
         *,
         raw_sigma: bool = False,
     ) -> _KSBase:
-        """Attach a custom Python/ML-XC functional callback (PySCF-compatible)."""
+        """Attach a user-defined Python/ML-XC functional callback (PySCF-compatible)."""
         return define_xc_(self, eval_xc, xctype=xctype, hyb=hyb, rsh=rsh, raw_sigma=raw_sigma)
 
     def apply_job_config(self, job: ffi.gdft_job) -> None:
@@ -820,8 +820,8 @@ roks = SimpleNamespace(ROKS=ROKS)
 grids = SimpleNamespace(Grids=Grids)
 
 
-# C11 custom XC callback signature matching src/xc/xc.c custom_fn
-_CUSTOM_XC_CB_TYPE = ctypes.CFUNCTYPE(
+# C11 XC callback signature matching src/xc/xc.c xc_cb_fn
+_XC_CB_TYPE = ctypes.CFUNCTYPE(
     None,
     ctypes.c_int64,
     ctypes.c_int64,
@@ -949,7 +949,7 @@ def build_molecular_grid(mol: Mole, level: int = 3) -> tuple[np.ndarray, np.ndar
 
 
 @dataclass
-class _CustomXCConfig:
+class _XCCallbackCfg:
     """Configuration for a user-supplied Python/ML-XC functional callback inside C11 SCF."""
 
     eval_xc: Any
@@ -961,7 +961,7 @@ class _CustomXCConfig:
     raw_sigma: bool = False
 
 
-def _make_custom_xc_c_callback(cfg: _CustomXCConfig, err_box: list[BaseException | None]) -> Any:
+def _make_xc_cb(cfg: _XCCallbackCfg, err_box: list[BaseException | None]) -> Any:
     """Create a ctypes CFUNCTYPE adapter bridging C11 blk_xcfun to a Python/ML eval_xc callback."""
     level = int(cfg.level)
     eval_fn = cfg.eval_xc
@@ -1062,18 +1062,16 @@ def _make_custom_xc_c_callback(cfg: _CustomXCConfig, err_box: list[BaseException
         except BaseException as exc_err:  # noqa: BLE001
             err_box[0] = exc_err
 
-    return _CUSTOM_XC_CB_TYPE(_cb)
+    return _XC_CB_TYPE(_cb)
 
 
-def _run_custom_xc_job(
-    mf: _SCFBase, *, work: int = ffi.GDFT_SP
-) -> tuple[ffi.gdft_res, np.ndarray | None, ffi.gdft_ckpt]:
-    """Execute C11 gdft_job_run with a Python/ML custom XC functional callback (strictly in memory)."""
+def _run_xc_cb_job(mf: _SCFBase, *, work: int = ffi.GDFT_SP) -> tuple[ffi.gdft_res, np.ndarray | None, ffi.gdft_ckpt]:
+    """Execute C11 gdft_job_run with a Python/ML XC callback (strictly in memory)."""
     from ._bridge import require_lib_gdft
     from .ad import _c_job_mf
 
-    cfg: _CustomXCConfig = mf._custom_xc  # type: ignore[assignment]
-    # Build a template C11 job using built-in PBE route, then swap in GDFT_XC_CUSTOM
+    cfg: _XCCallbackCfg = mf._xc_cb  # type: ignore[assignment]
+    # Build a template C11 job using built-in PBE route, then swap in callback XC kind
     saved_xc = mf.xc
     mf.xc = "pbe"
     try:
@@ -1087,7 +1085,7 @@ def _run_custom_xc_job(
         job.naux = 0
 
     err_box: list[BaseException | None] = [None]
-    cb = _make_custom_xc_c_callback(cfg, err_box)
+    cb = _make_xc_cb(cfg, err_box)
     kind_arr = (ctypes.c_int64 * 1)(ffi.GDFT_XC_CUSTOM)
     wt_arr = (ctypes.c_double * 1)(1.0)
     hdl_arr = (ctypes.c_void_p * 1)(None)
@@ -1126,15 +1124,15 @@ def _run_custom_xc_job(
         raise err_box[0]
     if rc != 0:
         require_lib_gdft().gdft_ckpt_free(ctypes.byref(ck))
-        raise GDFTValidationError(f"custom XC gdft_job_run failed (rc={rc})", code=ffi.GDFT_ERR_FUNC, field="xc")
+        raise GDFTValidationError(f"XC callback gdft_job_run failed (rc={rc})", code=ffi.GDFT_ERR_FUNC, field="xc")
     return res, grad_buf, ck
 
 
-def _run_custom_xc_scf(mf: _SCFBase) -> float:
-    """Run C11 SCF with custom XC callback and populate mf wavefunction arrays in memory."""
+def _run_xc_cb_scf(mf: _SCFBase) -> float:
+    """Run C11 SCF with XC callback and populate mf wavefunction arrays in memory."""
     from ._bridge import copy_double_ptr
 
-    res, _grad, ck = _run_custom_xc_job(mf, work=ffi.GDFT_SP)
+    res, _grad, ck = _run_xc_cb_job(mf, work=ffi.GDFT_SP)
     try:
         mf.converged = res.scf_unconv == 0
         mf.iters = int(res.iters)
@@ -1178,9 +1176,9 @@ def _run_custom_xc_scf(mf: _SCFBase) -> float:
     return mf.e_tot
 
 
-def _run_custom_xc_grad(mf: _SCFBase) -> tuple[float, bool, np.ndarray]:
-    """Run C11 analytic nuclear gradient with custom XC callback."""
-    res, grad_buf, ck = _run_custom_xc_job(mf, work=ffi.GDFT_FORCE)
+def _run_xc_cb_grad(mf: _SCFBase) -> tuple[float, bool, np.ndarray]:
+    """Run C11 analytic nuclear gradient with XC callback."""
+    res, grad_buf, ck = _run_xc_cb_job(mf, work=ffi.GDFT_FORCE)
     require_lib_gdft().gdft_ckpt_free(ctypes.byref(ck))
     assert grad_buf is not None
     return float(res.energy), (res.scf_unconv == 0), grad_buf
@@ -1195,10 +1193,10 @@ def define_xc_(
     *,
     raw_sigma: bool = False,
 ) -> _KSBase:
-    """Attach a custom Python / NumPy / PyTorch / JAX ML-XC functional callback to a KS object.
+    """Attach a Python / NumPy / PyTorch / JAX ML-XC functional callback to a KS object.
 
     Mirrors PySCF's ``dft.numint.define_xc_(mf, eval_xc, xctype, hyb, rsh)`` and executes
-    directly inside gdft's compiled C11 SCF and analytic gradient kernels via ``GDFT_XC_CUSTOM``.
+    directly inside gdft's compiled C11 SCF and analytic gradient kernels via the C11 XC callback hook.
     """
     key = xctype.strip().upper()
     if key not in _XCTYPE_LEVEL:
@@ -1212,7 +1210,7 @@ def define_xc_(
     omega, alpha, beta = float(rsh[0]), float(rsh[1]), float(rsh[2])
     hyb_x = float(hyb) if hyb != 0.0 else (alpha if omega != 0.0 else 0.0)
     hyb_lr = beta if omega != 0.0 else 0.0
-    mf._custom_xc = _CustomXCConfig(
+    mf._xc_cb = _XCCallbackCfg(
         eval_xc=eval_xc,
         xctype=key,
         level=_XCTYPE_LEVEL[key],
@@ -1221,7 +1219,7 @@ def define_xc_(
         omega=omega,
         raw_sigma=bool(raw_sigma),
     )
-    mf.xc = f"custom:{key.lower()}"
+    mf.xc = f"xc_cb:{key.lower()}"
     return mf
 
 

@@ -1150,19 +1150,19 @@ const gdft_func *gdft_func_get(const gdft_func_handle *f, int unres) {
 }
 
 enum { GDFT_PATH = 4096 };
-static char GDFT_CUSTOM_BASIS_DIR[GDFT_PATH];
+static char GDFT_USER_BASIS_DIR[GDFT_PATH];
 
 void gdft_basis_set_dir(const char *dir) {
     if (!dir || !dir[0]) {
-        GDFT_CUSTOM_BASIS_DIR[0] = '\0';
+        GDFT_USER_BASIS_DIR[0] = '\0';
         return;
     }
-    snprintf(GDFT_CUSTOM_BASIS_DIR, sizeof(GDFT_CUSTOM_BASIS_DIR), "%s", dir);
+    snprintf(GDFT_USER_BASIS_DIR, sizeof(GDFT_USER_BASIS_DIR), "%s", dir);
 }
 
 static const char *gdft_basis_dir(void) {
-    if (GDFT_CUSTOM_BASIS_DIR[0])
-        return GDFT_CUSTOM_BASIS_DIR;
+    if (GDFT_USER_BASIS_DIR[0])
+        return GDFT_USER_BASIS_DIR;
 #ifdef GDFT_BASIS_DIR
     return GDFT_BASIS_DIR;
 #else

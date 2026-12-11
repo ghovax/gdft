@@ -38,12 +38,12 @@ H  0.000000  0.757200 -0.469200
 H  0.000000 -0.757200 -0.469200
 ```
 
-You can also set custom screened-exchange weights and range-separation $\omega$ directly in `G16Job(iops=[...])` or a `.gjf` route via Gaussian `IOp` overlays (`3/76`, `3/78`, `3/107`, `3/119`):
+You can also set explicit screened-exchange weights and range-separation $\omega$ directly in `G16Job(iops=[...])` or a `.gjf` route via Gaussian `IOp` overlays (`3/76`, `3/78`, `3/107`, `3/119`):
 
 ```gjf
 #p svwn/6-31g(d) IOp(3/76=0500005000,3/78=1000010000,3/107=0330000000) SP
 
-Custom screened-exchange SVWN via IOp
+Screened-exchange SVWN via IOp
 
 0 1
 O  0.000000  0.000000  0.117300

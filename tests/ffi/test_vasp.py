@@ -625,7 +625,7 @@ SIGMA = 0.05
 
 
 def test_outfmt_in_memory() -> None:
-    """Verify authentic VASP OUTCAR, OSZICAR, CONTCAR, EIGENVAL, and vasprun.xml with zero custom banners."""
+    """Verify authentic VASP OUTCAR, OSZICAR, CONTCAR, EIGENVAL, and vasprun.xml with zero proprietary banners."""
     res = run_vasp(
         poscar=_h2_box_poscar(box_ang=3.6, bond_ang=0.76),
         incar="""SYSTEM = H2_test

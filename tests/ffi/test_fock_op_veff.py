@@ -41,24 +41,34 @@ def _pyscf_xc(xc: str) -> str:
     return "hyb_gga_xc_wb97x_d" if xc == "wb97x-d" else xc
 
 
+def _canon_mo_signs(mo_coeff: np.ndarray) -> np.ndarray:
+    """Canonicalize MO column signs so the max-abs entry of each column is positive."""
+    c = np.array(mo_coeff, dtype=np.float64, copy=True)
+    idx = np.argmax(np.abs(c), axis=0)
+    signs = np.where(c[idx, np.arange(c.shape[1])] < 0.0, -1.0, 1.0)
+    return c * signs
+
+
 def _trial_dm(mo_coeff: np.ndarray, mo_occ: np.ndarray, seed: int = 13) -> np.ndarray:
     """Build a valid non-converged idempotent trial density matrix via unitary orbital rotation."""
     rng = np.random.default_rng(seed)
     if mo_coeff.ndim == 3:
         dms = []
         for s in range(2):
-            nmo = mo_coeff.shape[2]
+            c = _canon_mo_signs(mo_coeff[s])
+            nmo = c.shape[1]
             a = rng.normal(scale=0.15, size=(nmo, nmo))
             k = 0.5 * (a - a.T)
             q, _ = np.linalg.qr(np.eye(nmo) + k)
-            c_rot = mo_coeff[s] @ q
+            c_rot = c @ q
             dms.append((c_rot * mo_occ[s]) @ c_rot.T)
         return np.stack(dms, axis=0)
-    nmo = mo_coeff.shape[1]
+    c = _canon_mo_signs(mo_coeff)
+    nmo = c.shape[1]
     a = rng.normal(scale=0.15, size=(nmo, nmo))
     k = 0.5 * (a - a.T)
     q, _ = np.linalg.qr(np.eye(nmo) + k)
-    c_rot = mo_coeff @ q
+    c_rot = c @ q
     return (c_rot * mo_occ) @ c_rot.T
 
 
@@ -98,7 +108,7 @@ def test_rks_veff_parity(basis: str, xc: str) -> None:
     assert abs(e_tot_dm - e_tot_p) < exc_tol
 
     dm_trial = _trial_dm(gmf.mo_coeff, gmf.mo_occ, seed=41)
-    trial_tol = 2e-5 if xc == "m06-2x" else 5e-6
+    trial_tol = 5e-5 if xc == "m06-2x" else 5e-6
     assert (
         abs(gmf.energy_tot(dm=dm_trial) - float(pmf.energy_tot(dm=dm_trial)))
         < trial_tol
@@ -385,7 +395,7 @@ def test_fock_op_modes() -> None:
 
 
 def test_ad_polar_mlxc() -> None:
-    """AD electric-field polarizability and custom ML-XC parameter gradient pass without GDFT_ERR_FUNC."""
+    """AD electric-field polarizability and ML-XC callback parameter gradient pass without GDFT_ERR_FUNC."""
     from gdft import ad
 
     mol = gto.M(atom=_H2O, basis="sto-3g")

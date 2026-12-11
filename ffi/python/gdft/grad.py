@@ -33,10 +33,10 @@ class Gradients:
     def kernel(self) -> np.ndarray:
         """Compute and return the analytic nuclear gradient ``(natm, 3)`` in Hartree/Bohr."""
         self.base.validate()
-        if getattr(self.base, "_custom_xc", None) is not None and self.root == 0:
-            from .dft import _run_custom_xc_grad
+        if getattr(self.base, "_xc_cb", None) is not None and self.root == 0:
+            from .dft import _run_xc_cb_grad
 
-            e_tot, conv, de = _run_custom_xc_grad(self.base)
+            e_tot, conv, de = _run_xc_cb_grad(self.base)
             self.e_tot = e_tot
             self.converged = conv
             self.de = de

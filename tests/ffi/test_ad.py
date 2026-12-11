@@ -377,7 +377,7 @@ def t_torch_jax_primitives(monkeypatch: pytest.MonkeyPatch) -> None:
         with pytest.raises(ImportError, match="JAX"):
             ad.jax_energy(h2, method="rhf")
 
-        class _FakeCustomVJP:
+        class _FakeVJP:
             def __init__(self, fn: Any) -> None:
                 self.fn = fn
                 self.fwd: Any = None
@@ -395,7 +395,7 @@ def t_torch_jax_primitives(monkeypatch: pytest.MonkeyPatch) -> None:
         fake_jnp.float64 = np.float64  # type: ignore[attr-defined]
         fake_jnp.asarray = lambda x, dtype=np.float64: np.asarray(x, dtype=dtype)  # type: ignore[attr-defined]
         fake_jax.numpy = fake_jnp  # type: ignore[attr-defined]
-        fake_jax.custom_vjp = _FakeCustomVJP  # type: ignore[attr-defined]
+        fake_jax.custom_vjp = _FakeVJP  # type: ignore[attr-defined]
         fake_jax.ShapeDtypeStruct = lambda shape, dtype: (shape, dtype)  # type: ignore[attr-defined]
         fake_jax.pure_callback = lambda cb, spec, x: cb(x)  # type: ignore[attr-defined]
         monkeypatch.setitem(sys.modules, "jax", fake_jax)

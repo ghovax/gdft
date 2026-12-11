@@ -246,7 +246,7 @@ class _SCFBase:
         self._dm: np.ndarray | None = None
         self._dip_au: np.ndarray | None = None
         self._mulliken: np.ndarray | None = None
-        self._custom_xc: Any = None
+        self._xc_cb: Any = None
         self._c_res: ffi.gdft_mf_res | None = None
 
     def __repr__(self) -> str:
@@ -531,7 +531,7 @@ class _SCFBase:
         rc = require_lib_gdft().gdft_validate_scf(ctypes.byref(spec), ctypes.byref(cfg), ctypes.byref(diag))
         check_rc(rc, diag)
         if (
-            self._custom_xc is None
+            self._xc_cb is None
             and self._method_code
             in (
                 ffi.GDFT_METHOD_RKS,
@@ -760,11 +760,11 @@ class _SCFBase:
         """Run SCF in C11 and return total energy in Hartree (exact PySCF convention)."""
         if guess is None and isinstance(dm0, _SCFBase):
             guess = dm0
-        if self._custom_xc is not None:
-            from .dft import _run_custom_xc_scf
+        if self._xc_cb is not None:
+            from .dft import _run_xc_cb_scf
 
             self.validate()
-            e_tot = _run_custom_xc_scf(self)
+            e_tot = _run_xc_cb_scf(self)
             self._c_scf_ran = True
             return e_tot
         self.validate()
@@ -1443,10 +1443,10 @@ class _SCFBase:
         nthreads: int = 0,
     ) -> np.ndarray:
         """Exact implicit-differentiation / Hellmann-Feynman / CPHF nuclear VJP dL/dR (natm, 3)."""
-        if self._custom_xc is not None:
+        if self._xc_cb is not None:
             if dL_dD is not None:
                 raise GDFTValidationError(
-                    "CPHF density response dL_dD is not supported for custom Python XC callbacks (only dL_dE)",
+                    "CPHF density response dL_dD is not supported for Python XC callbacks (only dL_dE)",
                     code=ffi.GDFT_ERR_METHOD_COMPAT,
                     field="dL_dD",
                 )

@@ -91,7 +91,7 @@ uv run g16 water.gjf
 
 ## How This Documentation Is Organized
 
-- **User Guides** cover the Python API (single points, optimizations, frequencies, zero-waste PES scans, composable workflows, post-HF, excited states, solvation, ASE), the structured `g16` interface, and custom dielectric/localization methods.
+- **User Guides** cover the Python API (single points, optimizations, frequencies, zero-waste PES scans, composable workflows, post-HF, excited states, solvation, ASE), the structured `g16` interface, and user-defined dielectric/localization methods.
 - **Technical Reference** covers [Extensions Beyond PySCF](extensions.md), the Python and C11 APIs, the complete `g16` keyword and `IOp` matrix, building/checkpoints/profiling, library architecture, performance, benchmarks, and GPU backends.
 
 ```{toctree}
@@ -113,7 +113,7 @@ api
 reference
 g16
 vasp
-custom
+xc_callbacks
 building
 architecture
 performance

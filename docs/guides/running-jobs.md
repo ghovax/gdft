@@ -72,7 +72,7 @@ mf_opt = dft.RKS(mol_opt, xc="b3lyp").density_fit().run(guess=ks)
 harm = hessian.thermo.harmonic_analysis(mol_opt, mf_opt.Hessian().kernel())
 e_mp2_corr, _ = mol_opt.RHF().run().MP2().kernel()
 
-# Custom rigid PES scan with warm wavefunction handoff across geometries
+# Rigid PES scan with converged wavefunction handoff across geometries
 prev_mf = None
 scan_energies = []
 for r in np.linspace(0.65, 1.40, 10):
@@ -148,7 +148,7 @@ fchk_text = tools.fchk_string(mf)
 
 ## Ecosystem Integration: ASE, MolSSI QCSchema, Serialization, and `G16Job`
 
-`gdft` plugs directly into the standard Python computational chemistry ecosystem without custom workflow DSLs:
+`gdft` plugs directly into the standard Python computational chemistry ecosystem without proprietary workflow DSLs:
 
 ```python
 import json

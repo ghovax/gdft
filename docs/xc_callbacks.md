@@ -1,6 +1,6 @@
-# Custom and Advanced Features
+# XC Callbacks and Advanced Features
 
-This guide explains the custom scientific methods, front-end extensions, analysis kernels, and runtime workflows built into `gdft` beyond standard Gaussian route keywords.
+This guide explains the extended scientific methods, front-end extensions, analysis kernels, and runtime workflows built into `gdft` beyond standard Gaussian route keywords.
 
 ## Shimazaki Dielectric-Dependent Hybrid (DDH) DFT
 
@@ -21,12 +21,12 @@ H  0.000000  0.757200 -0.469200
 H  0.000000 -0.757200 -0.469200
 ```
 
-- **Custom DFT and double-hybrid `IOp` syntax:** `g16` accepts `IOp(3/76, 3/77, 3/78, 3/107, 3/108, 3/119, 3/130, 3/131)` on `SVWN`, `BLYP`, `PBE`, `B3LYP`, `BP86`, `OLYP`, `PW91`, and double-hybrid bases (parsed in `ffi/python/gdft/g16/parser.py` and executed through `ffi/python/gdft/g16/runner.py` and `src/drv/setup.c`) to specify custom Slater, non-local GGA exchange, local and non-local correlation, $\omega$, short-range or long-range HF exchange, full HF exchange, and double-hybrid MP2 correlation scaling $c_{\text{PT2}}$ directly.
+- **User-defined DFT and double-hybrid `IOp` syntax:** `g16` accepts `IOp(3/76, 3/77, 3/78, 3/107, 3/108, 3/119, 3/130, 3/131)` on `SVWN`, `BLYP`, `PBE`, `B3LYP`, `BP86`, `OLYP`, `PW91`, and double-hybrid bases (parsed in `ffi/python/gdft/g16/parser.py` and executed through `ffi/python/gdft/g16/runner.py` and `src/drv/setup.c`) to specify explicit Slater, non-local GGA exchange, local and non-local correlation, $\omega$, short-range or long-range HF exchange, full HF exchange, and double-hybrid MP2 correlation scaling $c_{\text{PT2}}$ directly.
 
 ```gjf
 #p svwn/6-31g(d) IOp(3/76=0500005000,3/78=1000010000,3/107=0330000000) SP
 
-Custom screened-exchange SVWN via IOp
+Screened-exchange SVWN via IOp
 
 0 1
 O  0.000000  0.000000  0.117300
@@ -111,14 +111,14 @@ RHe 2.97
 
 - **Log output:** prints each monomer in the dimer basis, monomer in its own basis, `Counterpoise corrected energy`, and `BSSE energy` in Gaussian 16 layout.
 
-## Custom Solvation, Thermochemistry, and Wavefunction Exports
+## Parameterized Solvation, Thermochemistry, and Wavefunction Exports
 
-- **Custom generic solvents (`SCRF=(...)` inline parameters):** supply custom dielectric, cavity, and surface parameters directly inline inside `SCRF=(...)` on the `#` route line (`Eps=`, `Dielectric=`, `EpsInf=`, `RSolv=`, `Radii=UFF|Bondi|SMD`, `Alpha=`, `A0=`, `NSph=`, `RMin=`, `Surface=SWIG|ISWIG`, `SphereOnH=Yes|No`, `NonEq`), without trailing parameter blocks.
+- **Generic solvents (`SCRF=(...)` inline parameters):** supply explicit dielectric, cavity, and surface parameters directly inline inside `SCRF=(...)` on the `#` route line (`Eps=`, `Dielectric=`, `EpsInf=`, `RSolv=`, `Radii=UFF|Bondi|SMD`, `Alpha=`, `A0=`, `NSph=`, `RMin=`, `Surface=SWIG|ISWIG`, `SphereOnH=Yes|No`, `NonEq`), without trailing parameter blocks.
 
 ```gjf
 #p b3lyp/def2-svp SCRF=(IEFPCM,Solvent=Generic,Eps=32.613,EpsInf=1.765,RSolv=1.855)
 
-Water in custom dielectric medium
+Water in explicit dielectric medium
 
 0 1
 O  0.000000  0.000000  0.117300
@@ -134,7 +134,7 @@ H  0.000000 -0.757200 -0.469200
 
 `gdft.ad` (`ffi/python/gdft/ad.py`) provides first-class reverse-mode automatic differentiation, implicit CPHF adjoint responses, and parameterized ML-XC gradients backed directly by compiled C11 `libgdft` kernels.
 
-- **`grad` and `vjp`:** Evaluate total energies (Ha) and analytic nuclear gradients or reverse-mode vector-Jacobian products across `rhf`, `uhf`, `rks`, `uks`, `mp2`, `td`, and `casscf`, including custom Python or ML-XC functionals registered via `custom_xc` (equivalent to `gdft.define_xc_`).
+- **`grad` and `vjp`:** Evaluate total energies (Ha) and analytic nuclear gradients or reverse-mode vector-Jacobian products across `rhf`, `uhf`, `rks`, `uks`, `mp2`, `td`, and `casscf`, including user-defined Python or ML-XC callback functionals registered via `xc_cb` (equivalent to `gdft.define_xc_`).
 - **`cphf_response(mf, dL_dD, *, dL_dE=0.0, wrt="coords", ...)`:** Solves the exact implicit SCF adjoint CPHF equations for arbitrary density-dependent losses `dL/dD`, supporting differentiation with respect to nuclear coordinates (`wrt="coords"`), core Hamiltonian matrices (`wrt="hcore"`), or external electric fields (`wrt="efield"`).
 - **`xc_param_grad(mf, eval_xc, params, *, xctype="LDA", d_eval_xc=None, hyb_param_index=None, ...)`:** Computes exact Hellmann-Feynman parameter gradients `dE_tot/d(params)` for parameterized or neural XC functionals in a single grid pass on a converged density, with optional exact-exchange mixing differentiation via `hyb_param_index`.
 - **Lazy `torch_energy` and `jax_energy` primitives:** Wrap `grad` as a `torch.autograd.Function` or `jax.custom_vjp` callable with lazy framework imports so `torch` and `jax` are never required at `import gdft` time.
@@ -157,7 +157,7 @@ mf = mol.RKS(xc="pbe").density_fit().run()
 dL_dD = np.eye(mf.mo_coeff.shape[0])
 dL_defield = ad.cphf_response(mf, dL_dD, wrt="efield")
 
-# Lazy PyTorch and JAX custom-VJP primitives
+# Lazy PyTorch and JAX VJP primitives
 torch_fn = ad.torch_energy(mol, method="rks", xc="b3lyp")
 jax_fn = ad.jax_energy(mol, method="rks", xc="b3lyp")
 ```
@@ -170,4 +170,4 @@ jax_fn = ad.jax_energy(mol, method="rks", xc="b3lyp")
   - `VASP_PP_PATH`: default search directory for pseudopotential files when using `gdft.vasp`.
 - **Perfetto span tracing:** pass `--trace=out.json` to `g16` (or call `gdft_trc_start` / `gdft_trc_file` from C) to export per-stage and per-thread Chrome trace-event JSON loadable directly in Perfetto.
 - **Python API, AD, QCSchema, and ASE:** `ffi/python/gdft/` provides the PySCF-compatible Python API, `gdft.ad`, `gdft.diel`, `gdft.qcschema`, `gdft.g16`, `gdft.vasp`, and `gdft.GDFTCalculator`.
-- **SCF acceleration and custom ML-XC:** `src/drv/scf/diis.c` combines Barzilai-Borwein SPG-ADIIS on the probability simplex with symmetrically equilibrated Pulay CDIIS, damping, and level-shifting to converge difficult open-shell and transition-metal systems; in Python, `gdft.define_xc_` attaches custom Python or ML-XC functionals directly inside C11 SCF and analytic gradient loops.
+- **SCF acceleration and ML-XC callbacks:** `src/drv/scf/diis.c` combines Barzilai-Borwein SPG-ADIIS on the probability simplex with symmetrically equilibrated Pulay CDIIS, damping, and level-shifting to converge difficult open-shell and transition-metal systems; in Python, `gdft.define_xc_` attaches user-defined Python or ML-XC callback functionals directly inside C11 SCF and analytic gradient loops.

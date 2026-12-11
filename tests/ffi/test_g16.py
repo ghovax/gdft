@@ -48,7 +48,7 @@ def test_g16_reject_malformed() -> None:
 
 
 def test_scan_wfn_guess() -> None:
-    """Custom bottom-up PES scan reusing converged wavefunction checkpoints across points."""
+    """Bottom-up PES scan propagating converged wavefunction checkpoints across points."""
     distances_ang = [0.74, 0.76, 0.78, 0.80]
     prev_mf = None
     energies = []
@@ -131,7 +131,7 @@ def test_serialization_json_pickle() -> None:
 
 
 def test_python_compose_opt_freq() -> None:
-    """Standard PySCF-style composition without a custom workflow DSL."""
+    """Standard PySCF-style composition without an ad-hoc workflow DSL."""
     mol = gto.M(atom="H 0 0 0; H 0 0 0.85", basis="def2-svp")
     mf = scf.RHF(mol, nthreads=2)
     mol_opt = mf.optimize(max_steps=30)
@@ -216,7 +216,7 @@ def test_shimazaki_ddh_dipro() -> None:
     assert r_diel.converged and r_diel.e_tot is not None
     assert json.loads(r_diel.to_json())["converged"] is True
 
-    # Structured G16Job with Pop=Boys and custom IOp
+    # Structured G16Job with Pop=Boys and user-defined IOp
     j_boys = g16.G16Job.from_mol(mol, method="HF", pop="Boys", nproc=2)
     assert "Pop=Boys" in j_boys.to_gjf()
     assert j_boys.run().converged is True

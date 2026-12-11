@@ -2145,7 +2145,7 @@ int gdft_xc_bas_proj(const gdft_xcbas *restrict b, const double *pts, int64_t np
     return job.failed;
 }
 
-/* Sum of weighted functional components (own kernels, libxc, custom callbacks) over points. */
+/* Sum of weighted functional components (own kernels, libxc, user XC callbacks) over points. */
 
 /* libxc is a third-party library whose interface is fixed at double, exactly like libcint's: these typedefs describe
  * its ABI, and the buffers handed to it are the only wide ones in the engine. */
@@ -2156,7 +2156,7 @@ typedef void (*mgga_fn)(const void *, size_t, const double *, const double *, co
 typedef void (*lda_fxc_fn)(const void *, size_t, const double *, double *);
 typedef void (*gga_vxc_fn)(const void *, size_t, const double *, const double *, double *, double *);
 typedef void (*gga_fxc_fn)(const void *, size_t, const double *, const double *, double *, double *, double *);
-typedef void (*custom_fn)(int64_t, int64_t, const double *, const double *, const double *, double *, double *,
+typedef void (*xc_cb_fn)(int64_t, int64_t, const double *, const double *, const double *, double *, double *,
     double *, double *);
 
 /* Sum the functional components on np <= CHUNK points; point-major (np, nspin or nsigma) arrays as libxc uses. */
@@ -2266,7 +2266,7 @@ static void eval_xcfun(const gdft_xcfun *xc, const const_t *k, int64_t nspin, in
             pbe_c(k, nspin, np, w, rho, sigma, exc, vr, vs);
             continue;
         case GDFT_XC_CUSTOM:
-            ((custom_fn)xc->fn[c])(np, nspin, rho, sigma, tau, exc, vr, vs, vt);
+            ((xc_cb_fn)xc->fn[c])(np, nspin, rho, sigma, tau, exc, vr, vs, vt);
             continue;
         case GDFT_XC_B3LYP:
             if (nspin == 1) {

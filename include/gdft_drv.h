@@ -51,7 +51,7 @@ typedef struct {
     const int64_t *kind; /* XC_* */
     const double *wt;
     void *const *handle;
-    void *const *fn; /* exc_vxc entry (libxc) or callback (custom) */
+    void *const *fn; /* exc_vxc entry (libxc) or user XC callback */
 } gdft_xcfun;
 
 /** @brief Contracted Gaussian shell definition for one element basis. */

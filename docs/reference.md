@@ -26,7 +26,7 @@ This page enumerates all basis sets, effective core potentials, exchange-correla
   - **Double hybrids:** `b2plyp`, `b2plypd3`, `mpw2plyp`
   - **Dielectric-dependent hybrids (Shimazaki DDH):** `dd-svwn`, `dd-blyp`, `ds-svwn`, `ds-ex-vwn`, `ds-ex-lyp`, `ddft-vwn`
   - **Dispersion corrections:** Grimme `d3`, `d3bj`, `d4`, and nonlocal `vv10`
-  - **Custom Python and ML-XC callbacks:** `gdft.define_xc_` and `gdft.ad.xc_param_grad`
+  - **Python and ML-XC callbacks:** `gdft.define_xc_` and `gdft.ad.xc_param_grad`
 - **Full `libxc` pass-through:** Any `libxc` functional name or comma-separated `x,c` expression (for example `"gga_x_pbe,gga_c_pbe"`).
 
 ## Solvation Models and Solvents

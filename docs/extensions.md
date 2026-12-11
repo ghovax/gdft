@@ -15,8 +15,8 @@
 ## Automatic Differentiation and Differentiable ML-XC (`gdft.ad`, `gdft.ml`)
 
 - **Analytic and implicit reverse-mode AD:** `gdft.ad` provides `grad`, `scf_vjp`, `mp2_vjp`, `tddft_vjp`, `ddcosmo_vjp`, `ad_dft_vjp`, `ad_implicit_vjp`, `opt_vjp`, `basis_grad`, `field_grad`, `cphf_response`, `loss_grad`, and `revolve_schedule` backed by C11 derivative kernels (`src/drv/ad_basis.c`).
-- **PyTorch and JAX custom-VJP primitives:** Lazy-imported `torch_energy`, `torch_forces`, `torch_ad_dft`, `jax_energy`, `jax_grad`, and `jax_ad_dft` plug `libgdft` SCF and response solvers directly into PyTorch autograd and JAX `grad`/`vmap` graphs.
-- **Custom and neural XC functionals inside C11 SCF:** `gdft.define_xc_` and `gdft.ml` (`LocalHybridMLXC`, `eval_ex_hf`, `mlxc_eval`, `DeltaMLCommittee`, `ActiveLearningDriver`, `GapGatedDeltaMLDriver`) evaluate custom or machine-learned XC functionals and exact-exchange energy densities $e_x^{\mathrm{HF}}$ directly inside C11 quadrature and nuclear gradients.
+- **PyTorch and JAX VJP primitives:** Lazy-imported `torch_energy`, `torch_forces`, `torch_ad_dft`, `jax_energy`, `jax_grad`, and `jax_ad_dft` plug `libgdft` SCF and response solvers directly into PyTorch autograd and JAX `grad`/`vmap` graphs.
+- **Callback and neural XC functionals inside C11 SCF:** `gdft.define_xc_` and `gdft.ml` (`LocalHybridMLXC`, `eval_ex_hf`, `mlxc_eval`, `DeltaMLCommittee`, `ActiveLearningDriver`, `GapGatedDeltaMLDriver`) evaluate user-defined or machine-learned XC functionals and exact-exchange energy densities $e_x^{\mathrm{HF}}$ directly inside C11 quadrature and nuclear gradients.
 
 ## Zero-Copy DLPack, Array API, ASE, QCSchema, and C-ABI Bridges
 

@@ -1,13 +1,23 @@
 """Sphinx configuration for gdft documentation."""
 
 import re
+from typing import Any, ClassVar
 
 from docutils import nodes
 from pygments import lex
 from pygments.formatters import HtmlFormatter
 from pygments.lexer import RegexLexer, bygroups, inherit, words
 from pygments.lexers import BashLexer, CLexer, PythonLexer
-from pygments.token import Comment, Keyword, Name, Number, Operator, Punctuation, String, Text
+from pygments.token import (
+    Comment,
+    Keyword,
+    Name,
+    Number,
+    Operator,
+    Punctuation,
+    String,
+    Text,
+)
 
 project = "gdft"
 author = "gdft contributors"
@@ -34,7 +44,7 @@ exclude_patterns = ["_build", "Thumbs.db", ".DS_Store"]
 
 html_theme = "furo"
 html_static_path = ["_static"]
-html_css_files = ["custom.css"]
+html_css_files = ["gdft.css"]
 pygments_style = "tango"
 pygments_dark_style = "monokai"
 mathjax4_config = {
@@ -53,8 +63,8 @@ class GaussianInputLexer(RegexLexer):
     """Pygments lexer for Gaussian input (.gjf / .com) files and route keywords."""
 
     name = "Gaussian Input"
-    aliases = ["gjf", "gaussian", "com"]
-    filenames = ["*.gjf", "*.com"]
+    aliases: ClassVar[list[str]] = ["gjf", "gaussian", "com"]
+    filenames: ClassVar[list[str]] = ["*.gjf", "*.com"]
 
     _ROUTE_KW = (
         "SP",
@@ -101,7 +111,7 @@ class GaussianInputLexer(RegexLexer):
         "CBS-QB3",
     )
 
-    tokens = {
+    tokens: ClassVar[dict[str, list[Any]]] = {
         "root": [
             (r"^!.*$", Comment.Single),
             (r"^--Link1--$", Keyword.Namespace),
@@ -172,9 +182,9 @@ class EnhancedBashLexer(BashLexer):
     """Bash lexer with vivid highlighting for CLI binaries and option flags."""
 
     name = "Enhanced Bash"
-    aliases = ["bash", "sh", "shell"]
+    aliases: ClassVar[list[str]] = ["bash", "sh", "shell"]
 
-    tokens = {
+    tokens: ClassVar[dict[str, list[Any]]] = {
         "basic": [
             (
                 r"\b(cmake|ctest|uv|pytest|ruff|python|python3|pip|git|bash|sbatch|make|ninja)\b",
@@ -275,7 +285,7 @@ class _StringIO:
 
 
 def setup(app):
-    """Register custom Pygments lexers and inline code highlighter."""
+    """Register gdft Pygments lexers and inline code highlighter."""
     app.add_lexer("gjf", GaussianInputLexer)
     app.add_lexer("gaussian", GaussianInputLexer)
     app.add_lexer("bash", EnhancedBashLexer)

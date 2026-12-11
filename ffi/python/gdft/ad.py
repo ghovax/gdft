@@ -240,13 +240,13 @@ def _configure_mf(
     conv_tol: float,
     max_cycle: int,
     efield: tuple[float, float, float] | None,
-    custom_xc: Callable[..., Any] | None,
+    xc_cb: Callable[..., Any] | None,
     xctype: str,
     hyb: float,
     rsh: tuple[float, float, float],
     raw_sigma: bool,
 ) -> _SCFBase:
-    """Apply explicit solver, grid, field, and custom-XC settings onto an SCF/KS driver."""
+    """Apply explicit solver, grid, field, and XC callback settings onto an SCF/KS driver."""
     if density_fit is not None:
         mf.with_df = bool(density_fit)
     if grid_level > 0:
@@ -266,15 +266,15 @@ def _configure_mf(
                 field="efield",
             )
         mf.efield = ef
-    if custom_xc is not None:
+    if xc_cb is not None:
         if not isinstance(mf, dft._KSBase):
             raise GDFTValidationError(
-                "custom_xc requires a Kohn-Sham method ('rks' or 'uks')",
+                "xc_cb requires a Kohn-Sham method ('rks' or 'uks')",
                 code=ffi.GDFT_ERR_METHOD_COMPAT,
-                field="custom_xc",
+                field="xc_cb",
             )
         mf.define_xc_(
-            custom_xc,
+            xc_cb,
             xctype=xctype,
             hyb=float(hyb),
             rsh=rsh,
@@ -396,7 +396,7 @@ def _run_forward(
     max_cycle: int = 0,
     nthreads: int = 0,
     efield: tuple[float, float, float] | None = None,
-    custom_xc: Callable[..., Any] | None = None,
+    xc_cb: Callable[..., Any] | None = None,
     xctype: str = "LDA",
     hyb: float = 0.0,
     rsh: tuple[float, float, float] = (0.0, 0.0, 0.0),
@@ -449,7 +449,7 @@ def _run_forward(
         conv_tol=conv_tol,
         max_cycle=max_cycle,
         efield=efield,
-        custom_xc=custom_xc,
+        xc_cb=xc_cb,
         xctype=xctype,
         hyb=hyb,
         rsh=rsh,
@@ -522,7 +522,7 @@ def grad(
     max_cycle: int = 0,
     nthreads: int = 0,
     efield: tuple[float, float, float] | None = None,
-    custom_xc: Callable[..., Any] | None = None,
+    xc_cb: Callable[..., Any] | None = None,
     xctype: str = "LDA",
     hyb: float = 0.0,
     rsh: tuple[float, float, float] = (0.0, 0.0, 0.0),
@@ -551,7 +551,7 @@ def grad(
         max_cycle=max_cycle,
         nthreads=nthreads,
         efield=efield,
-        custom_xc=custom_xc,
+        xc_cb=xc_cb,
         xctype=xctype,
         hyb=hyb,
         rsh=rsh,
@@ -564,7 +564,7 @@ def _jk_operator(mf: _SCFBase) -> Callable[[np.ndarray], tuple[np.ndarray, np.nd
     """Build a Coulomb/exchange (J, K) operator backed by compiled C11 integrals."""
     use_df = bool(mf.with_df)
     df_mode = (1 if use_df else 2) if getattr(mf, "_c_scf_ran", False) else (1 if use_df else 0)
-    if getattr(mf, "_custom_xc", None) is not None:
+    if getattr(mf, "_xc_cb", None) is not None:
         jk_mf: _SCFBase = scf.UHF(mf.mol) if mf.mol.spin != 0 else scf.RHF(mf.mol)
         jk_mf.with_df = use_df
         jk_mf.auxbasis = mf.auxbasis
@@ -662,7 +662,7 @@ def _eval_vxc_matrix(
 @contextmanager
 def _build_ks_fxc_op(mf: _SCFBase) -> Iterator[tuple[Callable[[np.ndarray], np.ndarray], float]]:
     """Build directional CPKS XC kernel operator f_xc[dD] on the SCF grid with deterministic C11 cleanup."""
-    custom_cfg = getattr(mf, "_custom_xc", None)
+    xc_cfg = getattr(mf, "_xc_cb", None)
     weights = np.asarray(mf.grid_weights, dtype=np.float64)
     coords = np.asarray(mf.grid_coords, dtype=np.float64)
     dm0 = np.asarray(mf.dm, dtype=np.float64)
@@ -677,23 +677,23 @@ def _build_ks_fxc_op(mf: _SCFBase) -> Iterator[tuple[Callable[[np.ndarray], np.n
 
         return _fxc
 
-    if custom_cfg is not None:
-        omega = float(getattr(custom_cfg, "omega", 0.0))
-        hyb_lr = float(getattr(custom_cfg, "hyb_lr", 0.0))
+    if xc_cfg is not None:
+        omega = float(getattr(xc_cfg, "omega", 0.0))
+        hyb_lr = float(getattr(xc_cfg, "hyb_lr", 0.0))
         if abs(omega) > 0.0 or abs(hyb_lr) > 0.0:
             raise GDFTValidationError(
-                f"CPKS response does not support range-separated hybrid custom XC (omega={omega:.6g}, hyb_lr={hyb_lr:.6g})",
+                f"CPKS response does not support range-separated hybrid XC callback (omega={omega:.6g}, hyb_lr={hyb_lr:.6g})",
                 code=ffi.GDFT_ERR_METHOD_COMPAT,
                 field="xc",
             )
-        lvl_name = {0: "LDA", 1: "GGA", 2: "MGGA"}[int(custom_cfg.level)]
-        hyb_x = float(custom_cfg.hyb_x)
-        ao = np.asarray(mf.mol.ao_values(coords, deriv=1 if custom_cfg.level >= 1 else 0), dtype=np.float64)
+        lvl_name = {0: "LDA", 1: "GGA", 2: "MGGA"}[int(xc_cfg.level)]
+        hyb_x = float(xc_cfg.hyb_x)
+        ao = np.asarray(mf.mol.ao_values(coords, deriv=1 if xc_cfg.level >= 1 else 0), dtype=np.float64)
         spin_flag = 1 if dm0.ndim == 3 else 0
 
-        def _eval_custom(rho_in: Any) -> tuple[np.ndarray, Any]:
-            out = custom_cfg.eval_xc(
-                custom_cfg.xctype,
+        def _eval_xc_cb(rho_in: Any) -> tuple[np.ndarray, Any]:
+            out = xc_cfg.eval_xc(
+                xc_cfg.xctype,
                 rho_in,
                 spin=spin_flag,
                 relativity=0,
@@ -704,7 +704,7 @@ def _build_ks_fxc_op(mf: _SCFBase) -> Iterator[tuple[Callable[[np.ndarray], np.n
             return out[0], out[1]
 
         def _vxc_fn(dm: np.ndarray) -> np.ndarray:
-            _, vmat = _eval_vxc_matrix(ao, weights, dm, lvl_name, _eval_custom)
+            _, vmat = _eval_vxc_matrix(ao, weights, dm, lvl_name, _eval_xc_cb)
             return vmat
 
         yield _make_fxc(_vxc_fn), hyb_x
@@ -1040,7 +1040,7 @@ def vjp(
     max_cycle: int = 0,
     nthreads: int = 0,
     efield: tuple[float, float, float] | None = None,
-    custom_xc: Callable[..., Any] | None = None,
+    xc_cb: Callable[..., Any] | None = None,
     xctype: str = "LDA",
     hyb: float = 0.0,
     rsh: tuple[float, float, float] = (0.0, 0.0, 0.0),
@@ -1070,7 +1070,7 @@ def vjp(
         max_cycle=max_cycle,
         nthreads=nthreads,
         efield=efield,
-        custom_xc=custom_xc,
+        xc_cb=xc_cb,
         xctype=xctype,
         hyb=hyb,
         rsh=rsh,
@@ -1433,7 +1433,7 @@ def _make_mf(
         conv_tol=conv_tol,
         max_cycle=max_cycle,
         efield=efield,
-        custom_xc=None,
+        xc_cb=None,
         xctype="LDA",
         hyb=0.0,
         rsh=(0.0, 0.0, 0.0),
@@ -2023,7 +2023,7 @@ def loss_grad(
         e_tot = float(solver.run())
         if not solver.converged or solver.dm is None or solver.mo_coeff is None or solver.mo_energy is None:
             raise GDFTValidationError(
-                "custom-XC SCF failed to converge in loss_grad",
+                "XC callback SCF failed to converge in loss_grad",
                 code=ffi.GDFT_ERR_SCF,
                 field="mf",
             )

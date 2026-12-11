@@ -1,4 +1,4 @@
-"""In-memory tests for custom ML-XC callbacks, zero-copy views, DLPack/Array-API, and AD hooks."""
+"""In-memory tests for ML-XC callbacks, zero-copy views, DLPack/Array-API, and AD hooks."""
 
 from __future__ import annotations
 
@@ -108,7 +108,7 @@ def _eval_pbe_pure_python(
     return exc, (vr, vs, None, None), None, None
 
 
-def t_custom_xc_pbe_rks_grad() -> None:
+def t_xc_cb_pbe_rks_grad() -> None:
     """Pure-Python PBE callback inside C11 RKS SCF & gradients matches built-in PBE to < 1e-8 Ha."""
     mol = gdft.M(atom=_H2O_ATOM, basis="def2-svp")
     mf_ref = gdft.dft.RKS(mol, xc="pbe").run()
@@ -125,7 +125,7 @@ def t_custom_xc_pbe_rks_grad() -> None:
     assert mf_cust.dm.shape == (mol.nao, mol.nao)
 
 
-def t_custom_xc_lda_raw_sigma() -> None:
+def t_xc_cb_lda_raw_sigma() -> None:
     """Pure-Python LDA and zero-copy raw_sigma callback run cleanly inside C11 SCF."""
     mol = gdft.M(atom=_H2O_ATOM, basis="sto-3g")
     mf_pyscf_sig = gdft.define_xc_(
@@ -146,8 +146,8 @@ def t_custom_xc_lda_raw_sigma() -> None:
     assert abs(e1 - e2) < 1e-12
 
 
-def t_custom_xc_uks_err_prop() -> None:
-    """Custom XC works for open-shell UKS and propagates Python callback errors cleanly."""
+def t_xc_cb_uks_err_prop() -> None:
+    """XC callback works for open-shell UKS and propagates Python callback errors cleanly."""
     from pyscf import dft as pdft
 
     mol_oh = gdft.M(atom="O 0 0 0; H 0 0 0.97", basis="sto-3g", spin=1)
@@ -165,12 +165,12 @@ def t_custom_xc_uks_err_prop() -> None:
 
     def _bad_xc(xc_code: str, rho: np.ndarray, spin: int = 0, **kw: object) -> tuple:
         del xc_code, rho, spin, kw
-        raise RuntimeError("boom-custom-xc")
+        raise RuntimeError("boom-xc-cb")
 
     mf_bad = gdft.dft.RKS(
         gdft.M(atom="H 0 0 0; H 0 0 0.74", basis="sto-3g")
     ).define_xc_(_bad_xc, xctype="LDA")
-    with pytest.raises(RuntimeError, match="boom-custom-xc"):
+    with pytest.raises(RuntimeError, match="boom-xc-cb"):
         mf_bad.kernel()
 
 
@@ -235,7 +235,7 @@ def t_zero_copy_views_dlpack_ad() -> None:
 
 
 # Pytest aliases
-test_custom_xc_pbe_rks_grad = t_custom_xc_pbe_rks_grad
-test_custom_xc_lda_raw_sigma = t_custom_xc_lda_raw_sigma
-test_custom_xc_uks_err_prop = t_custom_xc_uks_err_prop
+test_xc_cb_pbe_rks_grad = t_xc_cb_pbe_rks_grad
+test_xc_cb_lda_raw_sigma = t_xc_cb_lda_raw_sigma
+test_xc_cb_uks_err_prop = t_xc_cb_uks_err_prop
 test_zero_copy_views_dlpack_ad = t_zero_copy_views_dlpack_ad
